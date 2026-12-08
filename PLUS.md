@@ -13,7 +13,8 @@ A fork of [Pasta-Devs/Marinara-Engine](https://github.com/Pasta-Devs/Marinara-En
 1. Close Marinara.
 2. Run `Update Plus.bat`. It fetches upstream `staging`, runs Marinara's data-format check and snapshot, merges, then pushes `plus` to the fork.
    On a conflict it undoes the merge and changes nothing.
-3. Launch with `start.bat`. `.env` has `AUTO_UPDATE_ENABLED=false`, so start.bat never resets the branch, and it rebuilds on its own when the code changes.
+3. Launch with `start.bat`. (Updater forces the rebuild, since start.bat's own stale-build check doesn't fire on this install. After changing code by hand, launch with `Start - rebuild local.bat` instead.)
+   `.env` has `AUTO_UPDATE_ENABLED=false`, so start.bat never resets the branch.
 
 Do **not** use the in-app updater on this branch. (It refuses to run on a non-main/staging branch anyway.)
 

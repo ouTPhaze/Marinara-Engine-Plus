@@ -51,7 +51,10 @@ if errorlevel 1 (
     echo             Ask Claude to merge upstream/staging into plus and fix the conflict.
     goto :fail
 )
-echo  [OK] Merged. start.bat will reinstall and rebuild on next launch.
+echo  [OK] Merged.
+:: Force the next start.bat to rebuild: its own stale-build check does not fire on this install.
+if exist packages\server\dist\index.js ren packages\server\dist\index.js index.js.stale
+echo  [OK] Next start.bat launch will reinstall and rebuild.
 
 :push
 echo  [..] Backing up the plus branch to your GitHub fork...
