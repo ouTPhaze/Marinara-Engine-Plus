@@ -1140,8 +1140,6 @@ async function buildRetryAgentContext(args: {
   signal: AbortSignal;
   lorebookGenerationTriggers: string[];
   cyoaAgentWillRun: boolean;
-  /** Player direction typed into the CYOA Guided reroll box. */
-  cyoaGuidance?: string;
   chatId: string;
   /** Prose Beholder should read instead of the chat, when the operator typed a correction. */
   beholderDirective?: string;
@@ -1175,7 +1173,6 @@ async function buildRetryAgentContext(args: {
 }) {
   const {
     cyoaAgentWillRun,
-    cyoaGuidance,
     chatId,
     db,
     chat,
@@ -1742,9 +1739,6 @@ async function buildRetryAgentContext(args: {
     if (lastExtra.cyoaChoices) {
       agentContext.memory._lastCyoaChoices = lastExtra.cyoaChoices;
     }
-  }
-  if (cyoaAgentWillRun && cyoaGuidance) {
-    agentContext.memory._cyoaGuidance = cyoaGuidance;
   }
 
   // If the expression agent is being retried, load available sprite expressions per character
@@ -5044,8 +5038,6 @@ export async function registerRetryAgentsRoute(
       musicPlayerEnabled?: boolean;
       /** Secret Plot re-run mode: full = refresh arc+turn data, turn_only = preserve arc and refresh only turn guidance. */
       secretPlotRerollMode?: "full" | "turn_only";
-      /** Player direction for a CYOA Guided reroll. */
-      cyoaGuidance?: string;
     };
   }>("/retry-agents", async (request, reply) => {
     const {
@@ -5070,12 +5062,7 @@ export async function registerRetryAgentsRoute(
       musicPlayerSource = "spotify",
       musicPlayerEnabled = true,
       secretPlotRerollMode,
-      cyoaGuidance: rawCyoaGuidance,
     } = request.body;
-    const cyoaGuidance =
-      typeof rawCyoaGuidance === "string" && rawCyoaGuidance.trim()
-        ? rawCyoaGuidance.trim().slice(0, 2000)
-        : undefined;
     const illustratorPromptReviewOverride = rawIllustratorPromptReviewOverride
       ? parseIllustratorPromptReviewOverride(rawIllustratorPromptReviewOverride)
       : null;
@@ -5375,7 +5362,6 @@ export async function registerRetryAgentsRoute(
         signal: abortController.signal,
         lorebookGenerationTriggers,
         cyoaAgentWillRun,
-        cyoaGuidance,
         chatId,
         beholderDirective: sanitisedDirective,
         historicalAnchorId: rangeTarget?.id ?? forMessageId ?? null,

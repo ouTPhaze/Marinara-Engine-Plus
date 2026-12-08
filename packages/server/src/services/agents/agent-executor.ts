@@ -3856,17 +3856,6 @@ function buildAgentExtras(
     turn.push(`</previous_cyoa_choices>`);
   }
 
-  // Guided reroll: the player typed a direction for the next set of choices.
-  const cyoaGuidance = context.memory._cyoaGuidance;
-  if ((options.cyoaChoices ?? agentTypes.includes("cyoa")) && typeof cyoaGuidance === "string" && cyoaGuidance.trim()) {
-    turn.push(`<player_guidance_for_choices>`);
-    turn.push(
-      `The player asked for this new set of choices to follow the direction below. Every choice must honor it while still fitting the scene, the characters and the player persona:`,
-    );
-    turn.push(cyoaGuidance.trim());
-    turn.push(`</player_guidance_for_choices>`);
-  }
-
   if (context.memory._secretPlotState) {
     const secretPlotState = JSON.stringify(context.memory._secretPlotState);
     const wrapped = formatAgentContextBlock(

@@ -105,8 +105,6 @@ type RetryAgentsOptions = {
   illustratorRequest?: string;
   /** Force image generation for the retried custom image agents' results (snapshot button, #4682). */
   forceImageGeneration?: boolean;
-  /** Player direction for a CYOA Guided reroll. */
-  cyoaGuidance?: string;
 };
 
 type RetryAgentsFn = (chatId: string, agentTypes: string[], options?: RetryAgentsOptions) => Promise<boolean>;
@@ -4105,7 +4103,6 @@ export function useGenerate() {
             customLorebookBackfill: options?.customLorebookBackfill === true,
             ...(options?.forMessageId ? { forMessageId: options.forMessageId } : {}),
             ...(options?.secretPlotRerollMode ? { secretPlotRerollMode: options.secretPlotRerollMode } : {}),
-            ...(options?.cyoaGuidance?.trim() ? { cyoaGuidance: options.cyoaGuidance.trim() } : {}),
           },
           abortController.signal,
         )) {
