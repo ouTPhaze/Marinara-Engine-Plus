@@ -583,6 +583,8 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
           )}
         >
           {homeButton}
+          {/* Plus: Chats sits beside Home, not with the panels it needs. */}
+          {chatsButton}
           {compactAppHeader ? (
             <button
               type="button"
@@ -632,7 +634,6 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
         aria-label={localize("Panel navigation")}
         className="mari-topbar-panel-nav mari-rgb-icon-scope flex shrink-0 items-center justify-end gap-0.5 rounded-xl p-1 max-sm:gap-0 max-sm:p-0.5"
       >
-        {chatsButton}
         <button
           onClick={(event) => handleRightPanelClick("characters", event)}
           onPointerDown={(event) => iconPullFor("characters")?.(event)}

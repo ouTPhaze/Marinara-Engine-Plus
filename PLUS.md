@@ -21,6 +21,9 @@ Do **not** use the in-app updater on this branch. (It refuses to run on a non-ma
 
 (The old local CYOA Guided reroll patch was dropped on 2026-12-08: upstream shipped it as Guided re-roll, #10425.)
 
+### Chats button beside Home
+The top bar's Chats button sits next to Home (left group) instead of leading the panel buttons. One moved line in `packages/client/src/components/layout/TopBar.tsx`; on phones it still lives in the menu.
+
 ### Unleashed mode (`MARINARA_UNLEASHED=true` in `.env`)
 One switch that removes the training wheels. Set it to `false` (or delete the line) and restart to get stock behaviour back.
 When it's on:
