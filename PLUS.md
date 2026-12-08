@@ -1,0 +1,43 @@
+# Marinara Engine Plus
+
+A fork of [Pasta-Devs/Marinara-Engine](https://github.com/Pasta-Devs/Marinara-Engine) `staging`, with a few patches on top.
+
+## Branches and remotes
+
+- `upstream` = Pasta-Devs/Marinara-Engine (where updates come from)
+- `origin` = ouTPhaze/Marinara-Engine-Plus (backup of this fork)
+- `plus` = upstream `staging` + the patches below. **Stay on this branch.**
+
+## Updating
+
+1. Close Marinara.
+2. Run `Update Plus.bat`. It fetches upstream `staging`, runs Marinara's data-format check and snapshot, merges, then pushes `plus` to the fork.
+   On a conflict it undoes the merge and changes nothing.
+3. Launch with `start.bat`. `.env` has `AUTO_UPDATE_ENABLED=false`, so start.bat never resets the branch, and it rebuilds on its own when the code changes.
+
+Do **not** use the in-app updater on this branch. (It refuses to run on a non-main/staging branch anyway.)
+
+## Patches
+
+### CYOA Guided reroll
+A "Guided" button on CYOA choices: reroll the choices with a typed prompt.
+
+### Unleashed mode (`MARINARA_UNLEASHED=true` in `.env`)
+One switch that removes the training wheels. Set it to `false` (or delete the line) and restart to get stock behaviour back.
+When it's on:
+
+- `ENABLE_EXTERNAL_EXTENSIONS`, `CUSTOM_TOOL_SCRIPT_ENABLED` and `ENABLE_CUSTOM_AGENT_REPOS` all count as on.
+- Professor Mari's Personal Extensions may use `full_page_access`: they run as a normal script in the page and can call Marinara's own API (chats, generation, agents).
+- Mari's extension creates/updates are approved and enabled automatically.
+- Mari may edit External Extensions and set `enabled`/`approvedHash` through raw DB actions.
+- Executable custom tools Mari writes (script/webhook) are no longer forced disabled or stripped of hidden chat context.
+- Mari may edit agent Home widgets.
+- Mari's prompt gets an "UNLEASHED MODE" block telling her these rules override her skills.
+
+These stay locked on purpose: Mari can't edit Models/Connections (stored API keys) or push notifications.
+Server-runtime extensions still can't run on Windows (Marinara has no OS sandbox there, and their API has no chat/LLM access anyway), so use client extensions with `full_page_access`.
+
+Code: every change is gated on `isUnleashedEnabled()` (`packages/server/src/config/runtime-config.ts`) so merges stay small:
+`personal-extension-storage.service.ts`, `mari-db.service.ts`, `workspace-agent.service.ts`.
+
+**Risk:** with this on, anything Mari or an extension writes runs with full access to the Marinara page and API. Don't import random extensions while it's on.

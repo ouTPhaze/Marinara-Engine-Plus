@@ -13,6 +13,7 @@ import {
 } from "@marinara-engine/shared";
 import { desc, eq, like } from "../../db/file-query.js";
 import type { DB } from "../../db/connection.js";
+import { isUnleashedEnabled } from "../../config/runtime-config.js";
 import { installedExtensions } from "../../db/schema/index.js";
 import { newId, now } from "../../utils/id-generator.js";
 import { computePersonalExtensionHash } from "./personal-extension-hash.js";
@@ -40,7 +41,7 @@ function parseCapabilities(value: unknown) {
 
 function capabilitiesForSource(value: unknown, source: PersonalExtensionSource) {
   const capabilities = parseCapabilities(value);
-  return source === "professor_mari"
+  return source === "professor_mari" && !isUnleashedEnabled()
     ? capabilities.filter((capability) => capability !== PERSONAL_EXTENSION_FULL_PAGE_CAPABILITY)
     : capabilities;
 }
@@ -124,7 +125,7 @@ function revisionFrom(extension: PersonalExtension): PersonalExtensionRevision {
 function normalizePayload(input: CreatePersonalExtensionInput, source: PersonalExtensionSource) {
   const parsed = createPersonalExtensionSchema.parse(input);
   const runtime = parsed.runtime === "server" ? "server" : "client";
-  if (source === "professor_mari" && parsed.capabilities.includes(PERSONAL_EXTENSION_FULL_PAGE_CAPABILITY)) {
+  if (!isUnleashedEnabled() && source === "professor_mari" && parsed.capabilities.includes(PERSONAL_EXTENSION_FULL_PAGE_CAPABILITY)) {
     throw new Error("Professor Mari extensions cannot request full page access");
   }
   return {

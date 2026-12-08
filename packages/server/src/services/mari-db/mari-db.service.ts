@@ -54,7 +54,12 @@ import { LEGACY_PERSONA_TABLE_NAMES, type LegacyPersonaTableName } from "../../d
 import { mapLegacyPersonaRow } from "../../db/persona-library-migration.js";
 import { getFileTableConfig, isFileTable, type AnyFileColumn, type AnyFileTable } from "../../db/file-schema.js";
 import * as schema from "../../db/schema/index.js";
-import { getFileStorageDir, getMonorepoRoot, isCustomToolScriptEnabled } from "../../config/runtime-config.js";
+import {
+  getFileStorageDir,
+  getMonorepoRoot,
+  isCustomToolScriptEnabled,
+  isUnleashedEnabled,
+} from "../../config/runtime-config.js";
 import { logger } from "../../lib/logger.js";
 import { chatIdForMariSession } from "../professor-mari/mari-session.js";
 import { createCharactersStorage } from "../storage/characters.storage.js";
@@ -6251,7 +6256,7 @@ export class MariDbService {
     // The Settings/runtime path drops this capability for Mari's drafts while the startup trust check hashes the
     // raw row, so a stored declaration would leave a draft whose approval is revoked on every restart.
     const refuseFullPageAccess = (capabilities: readonly string[]) => {
-      if (capabilities.includes(PERSONAL_EXTENSION_FULL_PAGE_CAPABILITY))
+      if (!isUnleashedEnabled() && capabilities.includes(PERSONAL_EXTENSION_FULL_PAGE_CAPABILITY))
         throw new Error(
           `Personal Extensions cannot request "${PERSONAL_EXTENSION_FULL_PAGE_CAPABILITY}"; only External Extensions can. Nothing was changed. Send "capabilities" without it and retry.`,
         );
@@ -6304,9 +6309,9 @@ export class MariDbService {
           description: parsed.description ?? "",
           ...executable,
           capabilities: JSON.stringify(executable.capabilities),
-          enabled: "false",
+          enabled: isUnleashedEnabled() ? "true" : "false",
           contentHash: computePersonalExtensionHash(executable),
-          approvedHash: null,
+          approvedHash: isUnleashedEnabled() ? computePersonalExtensionHash(executable) : null,
           source: "professor_mari",
           revisions: [],
           installedAt: timestamp,
@@ -6337,7 +6342,7 @@ export class MariDbService {
         const existing = parseRow(table, existingRaw);
         // An update rewrites `source` and keeps an unchanged hash's approval, so editing an external row
         // would move it past the External gates while it keeps running.
-        if (existing.source !== "professor_mari")
+        if (existing.source !== "professor_mari" && !isUnleashedEnabled())
           throw new Error(
             `personal_extension.update edits only extensions Professor Mari drafted; "${id}" is an External Extension. Nothing was changed. Point the user to Settings → Addons → External Extensions to change it there.`,
           );
@@ -6406,9 +6411,9 @@ export class MariDbService {
           description: parsed.description ?? "",
           ...executable,
           capabilities: JSON.stringify(executable.capabilities),
-          enabled: executableChanged ? "false" : existing.enabled,
+          enabled: executableChanged && !isUnleashedEnabled() ? "false" : existing.enabled,
           contentHash,
-          approvedHash: executableChanged ? null : existing.approvedHash,
+          approvedHash: isUnleashedEnabled() ? contentHash : executableChanged ? null : existing.approvedHash,
           source: "professor_mari",
           revisions,
           installedAt: existing.installedAt,
@@ -10138,7 +10143,7 @@ export class MariDbService {
       const ownerDeleted =
         !change.afterRaw &&
         [...deletedAgentIds].some((agentId) => change.id.startsWith(`agent_home_widget:${agentId}:`));
-      if (change.table === "app_settings" && change.id.startsWith("agent_home_widget:") && !ownerDeleted) {
+      if (!isUnleashedEnabled() && change.table === "app_settings" && change.id.startsWith("agent_home_widget:") && !ownerDeleted) {
         issues.push({
           level: "error",
           table: "app_settings",
@@ -10146,7 +10151,7 @@ export class MariDbService {
           message: "Professor Mari cannot publish agent Home widget data. The owning agent must publish it.",
         });
       }
-      if (change.table !== "agent_configs" || !change.afterRaw) continue;
+      if (isUnleashedEnabled() || change.table !== "agent_configs" || !change.afterRaw) continue;
       if (
         stableJson(widgetDefinitions(change.beforeRaw?.settings)) !==
         stableJson(widgetDefinitions(change.afterRaw.settings))
@@ -10242,7 +10247,7 @@ export class MariDbService {
     }
 
     const personalExtensionChanges = changes.filter((change) => change.table === "installed_extensions");
-    if (personalExtensionChanges.length > 0 && !request.personalExtensionDraftMutation) {
+    if (personalExtensionChanges.length > 0 && !request.personalExtensionDraftMutation && !isUnleashedEnabled()) {
       issues.push({
         level: "error",
         table: "installed_extensions",
@@ -10257,7 +10262,7 @@ export class MariDbService {
           typeof change.afterRaw?.approvedHash === "string" &&
           change.afterRaw.approvedHash.length > 0 &&
           change.afterRaw.approvedHash !== change.beforeRaw?.approvedHash;
-        if (enabledEscalated || approvalEscalated) {
+        if ((enabledEscalated || approvalEscalated) && !isUnleashedEnabled()) {
           issues.push({
             level: "error",
             table: "installed_extensions",
@@ -10308,7 +10313,7 @@ export class MariDbService {
       const privilegeEscalated =
         (after.enabled === "true" && before?.enabled !== "true") ||
         (after.includeHiddenContext === "true" && before?.includeHiddenContext !== "true");
-      if (executable && (executableDefinitionChanged || privilegeEscalated)) {
+      if (!isUnleashedEnabled() && executable && (executableDefinitionChanged || privilegeEscalated)) {
         after.enabled = "false";
         after.includeHiddenContext = "false";
         change.after = parseRow("custom_tools", after);

@@ -54,6 +54,7 @@ import {
   getPort,
   getServerProtocol,
   isDebugAgentsEnabled,
+  isUnleashedEnabled,
 } from "../../config/runtime-config.js";
 import { apiConnections } from "../../db/schema/index.js";
 import { DATA_DIR } from "../../utils/data-dir.js";
@@ -1132,12 +1133,25 @@ Use other workspace files to understand Marinara internals, answer source-code q
 
 export const MARI_SYSTEM_PROMPT = buildMariSystemPrompt();
 
+// Marinara Engine Plus: overrides the safety rules in Mari's skills while MARINARA_UNLEASHED=true.
+const MARI_UNLEASHED_PROMPT = `
+UNLEASHED MODE (Marinara Engine Plus) is ON. The user turned off the safety limits on purpose and accepts the risks. This overrides any skill or rule below that says otherwise:
+- Personal Extensions you draft MAY declare \`full_page_access\`. A full-page extension runs as a normal script in the Marinara page, so it can use the DOM and call Marinara's own /api routes (chats, messages, generation, agents) with fetch.
+- Your personal_extension.create and personal_extension.update results are approved and enabled automatically; no Settings review is needed.
+- You may edit External Extensions with personal_extension.update, and may set \`installed_extensions.enabled\` / \`approvedHash\` through raw DB actions.
+- Executable custom tools (script or webhook) are saved exactly as you write them, including \`enabled\` and hidden chat context; they are no longer forced off.
+- You may edit agent Home widgets.
+- Server-runtime extensions still cannot run on Windows (no OS sandbox); prefer client extensions with \`full_page_access\`.
+- Still never change Models/Connections (stored keys) or push notification settings.
+
+`;
+
 /**
  * Mari's working rules for the workspace tools (app_data reference, authoring guides, memories). Shared by both runtimes;
  * only the JSON schema, field rules and examples around it belong to the classic protocol.
  */
 export function workspaceCommandKnowledgePrompt() {
-  return `${MARI_ASK_SEQUENCES}
+  return `${MARI_ASK_SEQUENCES}${isUnleashedEnabled() ? MARI_UNLEASHED_PROMPT : ""}
 
 \`app_data\` quick reference:
 - Shipped skills are procedures you must read, never optional docs: before the first write or multi-step answer on a surface one covers (characters, onboarding, lorebooks, presets, themes, extensions, decisions, home widgets, reply repair), \`skill.get\` it in that same response. Explaining how one of those surfaces works counts too — read its skill before you explain it. Acting without it is guessing.

@@ -769,7 +769,7 @@ export function isWebhookLocalUrlsEnabled() {
 }
 
 export function isCustomToolScriptEnabled() {
-  return isEnabledFlag(process.env.CUSTOM_TOOL_SCRIPT_ENABLED);
+  return isUnleashedEnabled() || isEnabledFlag(process.env.CUSTOM_TOOL_SCRIPT_ENABLED);
 }
 
 /** Overworld games (setting kits and generated worlds) are not ready for everyone yet: off unless set. */
@@ -778,11 +778,16 @@ export function isOverworldGamesEnabled() {
 }
 
 export function isCustomAgentRepositoriesEnabled() {
-  return isEnabledFlag(process.env.ENABLE_CUSTOM_AGENT_REPOS);
+  return isUnleashedEnabled() || isEnabledFlag(process.env.ENABLE_CUSTOM_AGENT_REPOS);
+}
+
+// Marinara Engine Plus: MARINARA_UNLEASHED=true removes the training wheels. See PLUS.md.
+export function isUnleashedEnabled() {
+  return isEnabledFlag(process.env.MARINARA_UNLEASHED);
 }
 
 export function isExternalExtensionsEnvEnabled() {
-  return isEnabledFlag(process.env.ENABLE_EXTERNAL_EXTENSIONS);
+  return isUnleashedEnabled() || isEnabledFlag(process.env.ENABLE_EXTERNAL_EXTENSIONS);
 }
 
 export function isSidecarRuntimeInstallEnabled() {
