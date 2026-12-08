@@ -19,8 +19,7 @@ Do **not** use the in-app updater on this branch. (It refuses to run on a non-ma
 
 ## Patches
 
-### CYOA Guided reroll
-A "Guided" button on CYOA choices: reroll the choices with a typed prompt.
+(The old local CYOA Guided reroll patch was dropped on 2026-12-08: upstream shipped it as Guided re-roll, #10425.)
 
 ### Unleashed mode (`MARINARA_UNLEASHED=true` in `.env`)
 One switch that removes the training wheels. Set it to `false` (or delete the line) and restart to get stock behaviour back.
