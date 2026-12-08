@@ -2,7 +2,7 @@
 // CYOA Choices — interactive choice buttons after assistant messages
 // ──────────────────────────────────────────────
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Dices, Pencil, Sparkles, X } from "lucide-react";
+import { Check, Compass, Dices, Pencil, Sparkles, X } from "lucide-react";
 import { useUpdateMessageExtra } from "../../hooks/use-chats";
 import { useAgentStore } from "../../stores/agent.store";
 import { useGenerate } from "../../hooks/use-generate";
@@ -58,6 +58,10 @@ export function CyoaChoices({ messages }: Props) {
   const updateMessageExtra = useUpdateMessageExtra(activeChatId);
   const [isEditing, setIsEditing] = useState(false);
   const [isRerolling, setIsRerolling] = useState(false);
+  // Guided reroll: same as Re-roll, but with a typed direction for the new choices.
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [guideText, setGuideText] = useState("");
+  const [isGuidedRerolling, setIsGuidedRerolling] = useState(false);
   const [draftChoices, setDraftChoices] = useState<CyoaChoice[]>([]);
   const hydratedChatIdRef = useRef<string | null>(null);
   const previousChatIdRef = useRef<string | null>(null);
@@ -264,6 +268,22 @@ export function CyoaChoices({ messages }: Props) {
     }
   }, [activeChatId, isStreaming, isEditing, isRerolling, retryAgents]);
 
+  const handleGuidedReroll = useCallback(async () => {
+    const guidance = guideText.trim();
+    if (!guidance || !activeChatId || isStreaming || isEditing || isRerolling || isGuidedRerolling) return;
+    setIsGuidedRerolling(true);
+    try {
+      // Re-runs ONLY the CYOA agent, with the typed direction added to its prompt.
+      const ok = await retryAgents(activeChatId, ["cyoa"], { cyoaGuidance: guidance });
+      if (ok) {
+        setGuideText("");
+        setIsGuideOpen(false);
+      }
+    } finally {
+      setIsGuidedRerolling(false);
+    }
+  }, [activeChatId, guideText, isStreaming, isEditing, isRerolling, isGuidedRerolling, retryAgents]);
+
   const handleStartEdit = useCallback(() => {
     setDraftChoices(choices.map((choice) => ({ ...choice })));
     setIsEditing(true);
@@ -296,7 +316,7 @@ export function CyoaChoices({ messages }: Props) {
     setDraftChoices([]);
   }, [draftChoices, persistedChoiceState?.messageId, setChoicesForActiveChat, updateMessageExtra]);
 
-  const controlsBusy = isStreaming || isRerolling || updateMessageExtra.isPending;
+  const controlsBusy = isStreaming || isRerolling || isGuidedRerolling || updateMessageExtra.isPending;
 
   if (choices.length === 0) return null;
 
@@ -364,7 +384,54 @@ export function CyoaChoices({ messages }: Props) {
             {isRerolling ? localizeUi("ui.chat.cyoachoices.rolling") : localizeUi("ui.chat.cyoachoices.reRoll")}
           </span>
         </button>
+        <button
+          type="button"
+          aria-pressed={isGuideOpen}
+          onClick={() => setIsGuideOpen((open) => !open)}
+          disabled={controlsBusy || isEditing}
+          className={cn(
+            "inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--muted)]/20 px-2 py-1 text-[0.5625rem] text-[var(--foreground)]/60 transition-all hover:border-[var(--border)] hover:bg-[var(--muted)]/40 hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:bg-black/35 dark:text-white/50 dark:hover:bg-white/10 dark:hover:text-white/80",
+            isGuideOpen && "border-[var(--marinara-chat-chrome-button-border-active)] text-[var(--foreground)]",
+          )}
+          title="Re-roll the choices with your own direction"
+        >
+          {isGuidedRerolling ? <Spinner size="sm" /> : <Compass size="0.625rem" />}
+          <span>{isGuidedRerolling ? "Guiding..." : "Guided"}</span>
+        </button>
       </div>
+      {isGuideOpen && !isEditing && (
+        <form
+          className="flex w-full items-center gap-2"
+          style={{ maxWidth: TRACKER_SAFE_MAX_WIDTH }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleGuidedReroll();
+          }}
+        >
+          <input
+            type="text"
+            autoFocus
+            value={guideText}
+            onChange={(e) => setGuideText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setIsGuideOpen(false);
+            }}
+            maxLength={2000}
+            disabled={controlsBusy}
+            placeholder="e.g. more aggressive options, or one where I lie to her"
+            className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--muted)]/20 px-3 py-1.5 text-[0.6875rem] text-[var(--foreground)]/80 outline-none transition-colors focus:border-[var(--marinara-chat-chrome-input-border-focus)] disabled:opacity-50 dark:border-white/10 dark:bg-black/35 dark:text-white/75"
+          />
+          <button
+            type="submit"
+            disabled={controlsBusy || !guideText.trim()}
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--muted)]/20 px-2 py-1 text-[0.5625rem] text-[var(--foreground)]/60 transition-all hover:border-[var(--border)] hover:bg-[var(--muted)]/40 hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:bg-black/35 dark:text-white/50 dark:hover:bg-white/10 dark:hover:text-white/80"
+            title="Re-roll the choices following this direction"
+          >
+            {isGuidedRerolling ? <Spinner size="sm" /> : <Dices size="0.625rem" />}
+            <span>{isGuidedRerolling ? "Rolling..." : "Re-roll"}</span>
+          </button>
+        </form>
+      )}
       {isEditing ? (
         <div
           className="w-full space-y-2 rounded-2xl border border-[var(--border)] bg-[var(--card)]/90 p-3 backdrop-blur-md dark:border-white/10 dark:bg-black/45"
@@ -425,7 +492,7 @@ export function CyoaChoices({ messages }: Props) {
               key={i}
               type="button"
               onClick={() => handleChoice(choice.text)}
-              disabled={isStreaming || isRerolling}
+              disabled={isStreaming || isRerolling || isGuidedRerolling}
               className="group relative rounded-xl border border-[var(--border)] bg-[var(--card)]/80 px-4 py-2.5 text-left backdrop-blur-md transition-all hover:border-[var(--marinara-chat-chrome-button-border-hover)] hover:bg-[var(--marinara-chat-chrome-highlight-bg)] hover:shadow-lg active:scale-[0.98] disabled:opacity-50 dark:border-white/10 dark:bg-black/50"
             >
               <span className="mari-chrome-accent-text mari-accent-animated block text-[0.6875rem] font-semibold group-hover:text-[var(--marinara-chat-chrome-button-text-hover)]">
