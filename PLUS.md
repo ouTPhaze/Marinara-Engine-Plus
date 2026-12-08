@@ -11,7 +11,7 @@ A fork of [Pasta-Devs/Marinara-Engine](https://github.com/Pasta-Devs/Marinara-En
 ## Updating
 
 1. Close Marinara.
-2. Run `Update Plus.bat`. It fetches upstream `staging`, runs Marinara's data-format check and snapshot, merges, then pushes `plus` to the fork.
+2. Run `Update Plus.bat`. It fetches upstream `staging` and shows the incoming commits, flagging any that touch launcher/updater/install/dependency files (`.bat`/`.ps1`/`.sh`, `scripts/` except tests, `win/`, `patches/`, `package.json`, pnpm files, `updates.routes.ts`, Dockerfiles). It merges only after you press **Y**; **N** changes nothing. Then it runs Marinara's data-format check and snapshot, merges, then pushes `plus` to the fork.
    On a conflict it undoes the merge and changes nothing.
 3. Launch with `start.bat`. (Updater forces the rebuild, since start.bat's own stale-build check doesn't fire on this install. After changing code by hand, launch with `Start - rebuild local.bat` instead.)
    `.env` has `AUTO_UPDATE_ENABLED=false`, so start.bat never resets the branch.

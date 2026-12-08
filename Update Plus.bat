@@ -30,6 +30,12 @@ if not errorlevel 1 (
     goto :push
 )
 
+call :review_incoming
+if errorlevel 1 (
+    echo  [OK] Skipped. Nothing was changed. Ask Claude what's in this batch if you're unsure.
+    goto :fail
+)
+
 node scripts\protect-launcher-data.mjs check-target upstream/staging
 if errorlevel 1 (
     echo  [STOP] Staging failed Marinara's data-format check. Nothing was changed.
@@ -73,3 +79,30 @@ git status --short --untracked-files=no
 echo.
 pause
 exit /b 1
+
+:: ---- Bouncer: show what's coming and ask before merging ----
+:review_incoming
+set "NEWCOUNT=0"
+for /f %%n in ('git rev-list --count HEAD..upstream/staging') do set "NEWCOUNT=%%n"
+echo.
+echo  === Incoming from upstream staging: !NEWCOUNT! commits ===
+git --no-pager log --no-merges --format="   %%h %%s  [%%an]" HEAD..upstream/staging
+echo.
+set "INCOMING=%TEMP%\plus-incoming.txt"
+set "SCARY=%TEMP%\plus-scary.txt"
+git --no-pager diff --name-only HEAD...upstream/staging > "!INCOMING!"
+findstr /I /R /C:"\.bat$" /C:"\.cmd$" /C:"\.ps1$" /C:"\.sh$" /C:"\.exe$" /C:"^scripts/" /C:"^win/" /C:"^patches/" /C:"package\.json$" /C:"^pnpm-" /C:"^\.npmrc$" /C:"updates\.routes\.ts$" /C:"Dockerfile" "!INCOMING!" | findstr /V /I /R /C:"^scripts/regressions/" > "!SCARY!"
+set "SCARYSIZE=0"
+for %%A in ("!SCARY!") do set "SCARYSIZE=%%~zA"
+if "!SCARYSIZE!"=="0" goto :review_clean
+echo  [!] These touch launcher, updater, install or dependency files - code that runs
+echo      on your PC outside the app. Worth a look before saying yes:
+for /f "usebackq delims=" %%f in ("!SCARY!") do echo        %%f
+goto :review_ask
+:review_clean
+echo  [OK] Nothing touches launcher, updater, install or dependency files.
+:review_ask
+echo.
+choice /C YN /N /M " Merge these into plus? [Y/N] "
+if errorlevel 2 exit /b 1
+exit /b 0
