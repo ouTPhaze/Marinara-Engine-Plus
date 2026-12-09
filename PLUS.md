@@ -8,6 +8,10 @@ A fork of [Pasta-Devs/Marinara-Engine](https://github.com/Pasta-Devs/Marinara-En
 - `origin` = ouTPhaze/Marinara-Engine-Plus (backup of this fork)
 - `plus` = upstream `staging` + the patches below. **Stay on this branch.**
 
+## Launching
+
+Use **`Start Plus.bat`**. If Marinara is already running it just opens the browser. Otherwise it checks whether the code changed since the last build (`plus-needs-rebuild.mjs`, which reads git's files directly), forces a rebuild if so, and launches through `Start - logged.bat`, so every run leaves a log in `logs/`.
+
 ## Updating
 
 1. Close Marinara.

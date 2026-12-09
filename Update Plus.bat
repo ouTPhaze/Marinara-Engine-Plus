@@ -59,6 +59,7 @@ if errorlevel 1 (
 )
 echo  [OK] Merged.
 :: Force the next start.bat to rebuild: its own stale-build check does not fire on this install.
+if exist packages\server\dist\index.js.stale del /q packages\server\dist\index.js.stale
 if exist packages\server\dist\index.js ren packages\server\dist\index.js index.js.stale
 echo  [OK] Next start.bat launch will reinstall and rebuild.
 
