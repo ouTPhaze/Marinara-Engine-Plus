@@ -342,14 +342,6 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const chatsActive = sidebarOpen;
   const overflowItems: TopbarOverflowItem[] = [
     {
-      key: "chats",
-      icon: <MessageSquareText size={16} />,
-      iconClassName: "mari-panel-gradient--chats text-[var(--mari-panel-gradient-start)]",
-      label: localize("Chats"),
-      active: chatsActive,
-      onSelect: handleSidebarClick,
-    },
-    {
       key: "characters",
       icon: <Users size={16} />,
       iconClassName: "mari-panel-gradient--characters text-[var(--mari-panel-gradient-start)]",
@@ -475,8 +467,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
       className={cn(
         // Chats is the first of the panel buttons, since it opens in the same sidebar.
         TOPBAR_PANEL_BUTTON_CLASS,
-        // On a phone (or compact header below md), Chats is the first row of the menu instead (overflowItems), beside the other panels.
-        overflowHiddenClass,
+        // Plus: Chats stays a visible button beside Home on every screen size, not a More-menu row.
         // Hover lights the button like the other icons; only the open Chats wears the gradient.
         chatsActive
           ? cn(TOPBAR_ACTIVE_BUTTON_CLASS, "mari-topbar-chat-gradient-icon")
