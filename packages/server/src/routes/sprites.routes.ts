@@ -13,14 +13,14 @@ import {
   type AvatarExtraFeeling,
 } from "@marinara-engine/shared";
 import AdmZip from "adm-zip";
-import { execFile } from "child_process";
-import { existsSync, readdirSync, unlinkSync, statSync, readFileSync, lstatSync } from "fs";
-import { randomUUID } from "crypto";
-import { writeFile, mkdir, unlink, copyFile, rm, readFile, mkdtemp } from "fs/promises";
-import { tmpdir } from "os";
-import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "path";
-import { fileURLToPath } from "url";
-import { promisify } from "util";
+import { execFile } from "node:child_process";
+import { existsSync, readdirSync, unlinkSync, statSync, readFileSync, lstatSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { writeFile, mkdir, unlink, copyFile, rm, readFile, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { DATA_DIR } from "../utils/data-dir.js";
 import { getBackgroundRemoverStatus } from "../services/image/background-remover.service.js";
 import {
@@ -38,6 +38,7 @@ import {
 import { pixelizeImage, PixelizeInputError } from "../services/image/pixelize.service.js";
 import { getSharp } from "../services/image/sharp-runtime.js";
 import type { DB } from "../db/connection.js";
+import { appErrorFields, GenerationTimeoutError } from "../lib/app-error.js";
 import { logDebugOverride, logger } from "../lib/logger.js";
 import { SPRITE_RENAME_RATE_LIMIT } from "../middleware/rate-limit.js";
 import { z } from "zod";
@@ -250,9 +251,13 @@ const SPRITE_GENERATION_TIMEOUT_MS = Number(
   process.env.SPRITE_GENERATION_TIMEOUT_MS ?? process.env.IMAGE_GEN_TIMEOUT_MS ?? 1_800_000,
 );
 
-class SpriteGenerationTimeoutError extends Error {
+class SpriteGenerationTimeoutError extends GenerationTimeoutError {
   constructor(timeoutMs: number) {
-    super(`Sprite generation timed out after ${Math.round(timeoutMs / 1000)} seconds`);
+    // The Image generation row only helps when no sprite-specific limit overrides it.
+    super("Sprite generation", timeoutMs, {
+      task: "sprite",
+      ...(process.env.SPRITE_GENERATION_TIMEOUT_MS ? {} : { setting: "images" as const }),
+    });
     this.name = "SpriteGenerationTimeoutError";
   }
 }
@@ -2551,6 +2556,7 @@ export async function spritesRoutes(app: FastifyInstance) {
         : {};
       return reply.status(err instanceof SpriteGenerationTimeoutError ? 504 : 500).send({
         error: err?.message || "Animated expression generation failed",
+        ...appErrorFields(err),
         ...failedExpressions,
       });
     }
@@ -2851,6 +2857,7 @@ export async function spritesRoutes(app: FastifyInstance) {
         : {};
       return reply.status(err instanceof SpriteGenerationTimeoutError ? 504 : 500).send({
         error: err?.message || "Sprite sheet generation failed",
+        ...appErrorFields(err),
         ...failedExpressions,
       });
     }

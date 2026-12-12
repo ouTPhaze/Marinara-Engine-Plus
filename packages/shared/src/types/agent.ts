@@ -11,6 +11,19 @@ import type { ChatMode } from "./chat.js";
 import type { WrapFormat } from "./prompt.js";
 import type { WardrobeSpriteLink } from "../utils/wardrobe-sprites.js";
 import type { WardrobeOutfitChoice } from "../utils/wardrobe.js";
+
+/** The player's Wardrobe as Persona Stats sees it (#10465). Absent when the card has no outfit or Form. */
+export interface PersonaWardrobeChoices {
+  /** The card the user plays: a persona, or a character card used as the persona. */
+  id: string;
+  kind: "persona" | "character";
+  outfits: WardrobeOutfitChoice[];
+  outfitId: string | null;
+  /** The worn outfit is the card's soft default (#10170), not this chat's pick. */
+  outfitIsDefault: boolean;
+  forms: WardrobeOutfitChoice[];
+  formId: string | null;
+}
 import type { LorebookIncludeSource, MacroDecisionAnswers } from "../utils/macro-engine.js";
 
 /** When in the generation pipeline an agent runs. */
@@ -462,6 +475,10 @@ export interface AgentContext {
   characterTrackerHistory?: import("./game-state.js").PresentCharacter[];
   /** Character Tracker fields switched off when this run started, for filtering tracker previous output (#10266). */
   characterTrackerFieldsOff?: readonly import("../features/agents/tracker-character-fields.js").CharacterTrackerField[];
+  personaStatsFieldSettings?: import("../features/agents/tracker-persona-fields.js").PersonaStatsFieldSettings;
+  /** Persona Stats is active and supplies live pools for this chat. */
+  personaPoolsLive?: boolean;
+  liveCharacterPoolKeys?: ReadonlySet<string>;
   /** User persona info */
   persona: {
     name: string;
@@ -479,6 +496,8 @@ export interface AgentContext {
     /** Sent instead of the card when the agent's Persona source is set to Public Face. */
     publicFace?: string;
     personaStats?: { enabled: boolean; bars: Array<{ name: string; value: number; max: number; color: string }> };
+    /** The persona's Wardrobe outfits and Forms and the worn ones, for Persona Stats changing them (#10465). */
+    wardrobe?: PersonaWardrobeChoices;
     rpgStats?: {
       enabled: boolean;
       attributes: Array<{ name: string; value: number }>;

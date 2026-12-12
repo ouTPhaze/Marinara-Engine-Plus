@@ -48,8 +48,8 @@ import {
 import { newId, now } from "../../utils/id-generator.js";
 import { parseSourceMessageRefs } from "./lorebook-provenance.js";
 import { removeSwipeKeyedRows } from "./swipe-state.js";
-import { existsSync, rmSync } from "fs";
-import { join } from "path";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { DATA_DIR } from "../../utils/data-dir.js";
 import {
   getRoleplayCommandActivity,
@@ -3175,11 +3175,20 @@ export function createChatsStorage(db: DB) {
     },
 
     /** Merge partial data into a message's extra JSON field. */
-    async updateMessageExtra(id: string, partial: Record<string, unknown>) {
+    /**
+     * Merges `partial` into the message's extra (and its active swipe's). A function builds the partial from the
+     * extra as it is inside the message's patch queue, the one version selection also holds; null writes nothing.
+     */
+    async updateMessageExtra(
+      id: string,
+      update: Record<string, unknown> | ((existing: Record<string, unknown>) => Record<string, unknown> | null),
+    ) {
       return withPatchQueue(messageExtraPatchQueues, id, async () => {
         const msg = await this.getMessage(id);
         if (!msg) return null;
         const existing = parseExtraRecord(msg.extra);
+        const partial = typeof update === "function" ? update(existing) : update;
+        if (!partial) return msg;
         const merged = { ...existing, ...partial };
         await db
           .update(messages)

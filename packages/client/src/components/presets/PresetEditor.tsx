@@ -1,5 +1,7 @@
 import {
   DEFAULT_GENERATION_PARAMS,
+  RECENT_HISTORY_DEFAULT_MESSAGES,
+  RECENT_HISTORY_MAX_MESSAGES,
   parseGamePresetStorySettings,
   withoutPresetTokenLimits,
   type GamePresetStorySettings,
@@ -116,6 +118,7 @@ import { EditorMoreMenu, EditorSaveButton } from "../ui/EditorHeader";
 import { EditorSection, EditorShell } from "../ui/EditorShell";
 import { EditorRevertButton, EditorSaveFailedBanner, EditorSaveStatus } from "../ui/EditorSaveState";
 import { useEditorSaveState } from "../../hooks/use-editor-save-state";
+import { useDismiss } from "../../hooks/use-dismiss";
 import { GameStoryBoundariesFields } from "../game/GameStoryBoundariesFields";
 
 // ── Tab definitions ──
@@ -169,6 +172,7 @@ const MARKER_LABELS: Record<MarkerType, string> = {
   lorebook: "Lorebook Marker (All)",
   persona: "Persona",
   chat_history: "Chat History",
+  recent_history: "Recent History",
   chat_summary: "Chat Summary",
   current_scene_summary: "Current Scene Summary",
   recalled_scenes: "Recalled Scenes",
@@ -1456,8 +1460,12 @@ function SectionsTab({
     if (type === "memory_recall") return localizeUi("ui.presets.sectionstab.memoryRecall");
     if (type === "other_public_faces") return localizeUi("ui.presets.sectionstab.otherPublicFaces");
     if (type === "current_wardrobe") return localizeUi("ui.presets.sectionstab.currentWardrobe");
+    if (type === "recent_history") return localizeUi("ui.presets.sectionstab.recentHistory");
     return MARKER_LABELS[type];
   };
+
+  const historyMarkerWarnings = useMemo(() => recentHistoryWarnings(sections, groupMap), [sections, groupMap]);
+  // The latest order, for steps that finish after a request (a create's follow-up reorder must not undo moves made meanwhile).
 
   useEffect(() => {
     try {
@@ -1467,27 +1475,8 @@ function SectionsTab({
     }
   }, [presetId]);
 
-  useEffect(() => {
-    if (!showAddMenu) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (target && addMenuRef.current?.contains(target)) return;
-      setShowAddMenu(false);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      // Claimed, so the Chat Settings window around the quick editor stays open.
-      event.preventDefault();
-      setShowAddMenu(false);
-    };
-
-    window.addEventListener("pointerdown", handlePointerDown, true);
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("pointerdown", handlePointerDown, true);
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [showAddMenu]);
+  // Its Escape is claimed first, so the Chat Settings window or floating editor around it stays open.
+  useDismiss(addMenuRef, showAddMenu, () => setShowAddMenu(false));
 
   const dismissLorebookWarning = useCallback(() => {
     try {
@@ -1548,6 +1537,64 @@ function SectionsTab({
         isMarker: true,
         markerConfig: { type: "agent_data" as MarkerType, agentType: opts.agentType },
       });
+    } else if (opts?.markerType === "recent_history") {
+      // Placed right after the Chat History the assembler uses, so the split works at once; the user then moves
+      // sections in between.
+      void Promise.resolve(
+        onCreateSection.mutateAsync({
+          presetId,
+          identifier: "recent_history",
+          name: markerLabel("recent_history"),
+          content: "",
+          role: "system",
+          isMarker: true,
+          markerConfig: {
+            type: "recent_history",
+            recentHistoryOptions: { recentMessages: RECENT_HISTORY_DEFAULT_MESSAGES },
+          },
+        }),
+      )
+        .then(async (created: { id?: string } | undefined) => {
+          if (!created?.id) return;
+          try {
+            // Position against the order the server holds now, not the last render: a section another Add saved in the
+            // meantime is in that order and must stay in it, because a reorder replaces the whole stored order.
+            const saved = await api.get<{ preset: { sectionOrder?: unknown }; sections: any[]; groups?: any[] }>(
+              `/prompts/${presetId}/full`,
+            );
+            const savedGroups = new Map((saved.groups ?? []).map((group: any) => [group.id, group]));
+            const savedIds = saved.sections.map((section: any) => String(section.id));
+            const storedOrder = (() => {
+              try {
+                const raw = saved.preset.sectionOrder;
+                const order = Array.isArray(raw) ? raw : JSON.parse(String(raw ?? "[]"));
+                return Array.isArray(order) ? order.map(String) : [];
+              } catch {
+                return [];
+              }
+            })().filter((id: string) => savedIds.includes(id));
+            const ordered = [...storedOrder, ...savedIds.filter((id: string) => !storedOrder.includes(id))];
+            const byId = new Map(saved.sections.map((section: any) => [String(section.id), section]));
+            const chatHistory = ordered
+              .map((id: string) => byId.get(id))
+              .find(
+                (section: any) =>
+                  readMarkerConfig(section.markerConfig)?.type === "chat_history" &&
+                  isActiveHistoryMarkerSection(section, savedGroups),
+              );
+            if (!chatHistory) return;
+            const sectionIds = ordered.filter((id: string) => id !== created.id);
+            const chatHistoryIndex = sectionIds.indexOf(String(chatHistory.id));
+            if (chatHistoryIndex === sectionIds.length - 1) return;
+            sectionIds.splice(chatHistoryIndex + 1, 0, created.id);
+            await onReorderSections.mutateAsync({ presetId, sectionIds });
+          } catch {
+            // The section exists at the end of the list; only its placement failed.
+            toast.error(localizeUi("ui.presets.sectionstab.recentHistoryPlaceFailed"));
+          }
+        })
+        // A failed create adds nothing, as with every other Add; it must not leave an unhandled rejection.
+        .catch(() => undefined);
     } else {
       onCreateSection.mutate({
         presetId,
@@ -1928,6 +1975,12 @@ function SectionsTab({
             const RoleIcon = ROLE_ICONS[role] ?? Settings2;
             const markerConfig = isMarker ? readMarkerConfig(section.markerConfig) : null;
             const hasContentTextarea = !isMarker || markerConfig?.type === "agent_data";
+            // History markers always send in preset order; a depth setting means nothing for them.
+            const isHistoryMarker = markerConfig?.type === "chat_history" || markerConfig?.type === "recent_history";
+            const recentMessages =
+              markerConfig?.type === "recent_history"
+                ? (markerConfig.recentHistoryOptions?.recentMessages ?? RECENT_HISTORY_DEFAULT_MESSAGES)
+                : null;
             const sectionTokens = sectionTokenEstimates[idx] ?? null;
             const positionControls = (
               <div
@@ -2099,8 +2152,8 @@ function SectionsTab({
                       <span
                         data-preset-marker-badge
                         className={cn(
-                          "mari-chrome-accent-surface mari-accent-animated shrink-0 rounded px-1.5 py-0.5 text-[0.5625rem] font-medium",
-                          compact && "max-sm:hidden",
+                          // On a phone the name needs the room; the "Dynamic" cost already marks a marker there.
+                          "mari-chrome-accent-surface mari-accent-animated shrink-0 rounded px-1.5 py-0.5 text-[0.5625rem] font-medium max-sm:hidden",
                         )}
                       >
                         {localizeUi("ui.presets.sectionstab.marker")}
@@ -2109,10 +2162,7 @@ function SectionsTab({
                     {group && (
                       <span
                         data-preset-section-group-badge
-                        className={cn(
-                          "mari-editor-chip shrink-0 whitespace-nowrap px-1.5 py-0.5 text-[0.5625rem]",
-                          compact && "max-sm:hidden",
-                        )}
+                        className="mari-editor-chip shrink-0 whitespace-nowrap px-1.5 py-0.5 text-[0.5625rem]"
                       >
                         {group.name}
                       </span>
@@ -2139,7 +2189,12 @@ function SectionsTab({
                           : formatEstimatedTokens(sectionTokens, localizeUi)
                       }
                     >
-                      {sectionTokens === null ? (
+                      {recentMessages !== null ? (
+                        // Recent History says how much history it takes; like every marker, it has no fixed cost.
+                        <span data-preset-recent-count>
+                          {localizeUi("ui.presets.sectionstab.recentHistoryCount", { count: recentMessages })}
+                        </span>
+                      ) : sectionTokens === null ? (
                         localizeUi("ui.presets.sectionstab.dynamic")
                       ) : (
                         <>
@@ -2327,25 +2382,42 @@ function SectionsTab({
                                           ? localizeUi("ui.presets.sectionstab.memoryRecallDescription")
                                           : mc.type === "other_public_faces"
                                             ? localizeUi("ui.presets.sectionstab.otherPublicFacesDescription")
-                                            : mc.type === "chat_summary"
-                                              ? localizeUi(
-                                                  "ui.presets.sectionstab.rendersTheCompiledChatSummaryForThisChatIncluding",
-                                                )
-                                              : localizeUi(
-                                                  "ui.presets.sectionstab.contentIsAutoGeneratedAtAssemblyTimeFromYour",
-                                                )}
+                                            : mc.type === "recent_history"
+                                              ? localizeUi("ui.presets.sectionstab.recentHistoryDescription")
+                                              : mc.type === "chat_summary"
+                                                ? localizeUi(
+                                                    "ui.presets.sectionstab.rendersTheCompiledChatSummaryForThisChatIncluding",
+                                                  )
+                                                : localizeUi(
+                                                    "ui.presets.sectionstab.contentIsAutoGeneratedAtAssemblyTimeFromYour",
+                                                  )}
                               </p>
                               {["lorebook", "world_info_before", "world_info_after"].includes(mc.type) && (
                                 <p className="mt-1 text-[var(--warning)]">
                                   {localizeUi("ui.presets.sectionstab.thisIsWhereActiveLorebookEntriesAreInserted")}
                                 </p>
                               )}
+                              {isHistoryMarker && (
+                                <HistoryMarkerFields
+                                  sectionId={section.id}
+                                  markerConfig={mc}
+                                  warning={historyMarkerWarnings.get(section.id) ?? null}
+                                  compact={compact}
+                                  onChange={(nextConfig) =>
+                                    onUpdateSection.mutate({
+                                      presetId,
+                                      sectionId: section.id,
+                                      markerConfig: nextConfig,
+                                    })
+                                  }
+                                />
+                              )}
                             </div>
                           );
                         })()}
 
                       {/* Position & Depth */}
-                      {!hasContentTextarea && positionControls}
+                      {!hasContentTextarea && !isHistoryMarker && positionControls}
 
                       {/* Group assignment */}
                       <div
@@ -2569,7 +2641,7 @@ function SectionNameInput({ value, onCommit }: { value: string; onCommit: (v: st
           (e.target as HTMLInputElement).blur();
         }
       }}
-      className="mari-editor-field flex-1 px-2.5 py-1.5 text-xs"
+      className="mari-editor-field min-w-0 flex-1 px-2.5 py-1.5 text-xs"
       placeholder={localizeUi("ui.presets.sectionnameinput.sectionName")}
     />
   );
@@ -2606,6 +2678,114 @@ function StatCard({ label, value }: { label: string; value: number }) {
     <div className="mari-editor-card items-center">
       <span className="text-xl font-bold text-[var(--foreground)]">{value}</span>
       <span className="text-[0.625rem] text-[var(--muted-foreground)]">{label}</span>
+    </div>
+  );
+}
+
+type RecentHistoryWarning = "noChatHistory" | "duplicate" | "aboveChatHistory";
+
+const isEnabledFlag = (value: unknown) => value === "true" || value === true;
+
+/** A section the assembler reads: enabled, and not in a disabled group. */
+function isActiveHistoryMarkerSection(section: any, groupMap: Map<string, any>): boolean {
+  if (!isEnabledFlag(section.enabled)) return false;
+  const group = section.groupId ? groupMap.get(section.groupId) : undefined;
+  return !group || isEnabledFlag(group.enabled);
+}
+
+/** Why a Recent History marker would not split the history, keyed by section id (mirrors the assembler's rules). */
+function recentHistoryWarnings(sections: any[], groupMap: Map<string, any>): Map<string, RecentHistoryWarning> {
+  const warnings = new Map<string, RecentHistoryWarning>();
+  const history = sections.flatMap((section, index) => {
+    const type = readMarkerConfig(section.markerConfig)?.type;
+    return isActiveHistoryMarkerSection(section, groupMap) && (type === "chat_history" || type === "recent_history")
+      ? [{ id: section.id, type, index }]
+      : [];
+  });
+  const chatHistory = history.find((marker) => marker.type === "chat_history");
+  let first = true;
+  for (const marker of history) {
+    if (marker.type !== "recent_history") continue;
+    if (!first) warnings.set(marker.id, "duplicate");
+    else if (!chatHistory) warnings.set(marker.id, "noChatHistory");
+    else if (chatHistory.index > marker.index) warnings.set(marker.id, "aboveChatHistory");
+    first = false;
+  }
+  return warnings;
+}
+
+/** Chat History's Max messages and Recent History's Recent messages, edited in the marker's own row. */
+function HistoryMarkerFields({
+  sectionId,
+  markerConfig,
+  warning,
+  compact,
+  onChange,
+}: {
+  sectionId: string;
+  markerConfig: any;
+  warning: RecentHistoryWarning | null;
+  compact: boolean;
+  onChange: (next: any) => void;
+}) {
+  const { t: localizeUi } = useUiTranslation();
+  const recent = markerConfig.type === "recent_history";
+  const fieldId = `preset-section-history-count-${sectionId}`;
+  const fieldClass = cn(
+    "mari-editor-field w-16 px-2 py-1 text-xs",
+    compact && "max-sm:h-7 max-sm:w-14 max-sm:px-1.5 max-sm:text-[0.6875rem]",
+  );
+  return (
+    <div className="mt-2 space-y-1">
+      <div className="flex flex-wrap items-center gap-2" data-preset-history-count>
+        <label htmlFor={fieldId} className="text-[var(--muted-foreground)]">
+          {recent
+            ? localizeUi("ui.presets.sectionstab.recentMessages")
+            : localizeUi("ui.presets.sectionstab.maxMessages")}
+        </label>
+        {recent ? (
+          <DraftNumberInput
+            id={fieldId}
+            value={markerConfig.recentHistoryOptions?.recentMessages ?? RECENT_HISTORY_DEFAULT_MESSAGES}
+            min={1}
+            max={RECENT_HISTORY_MAX_MESSAGES}
+            selectOnFocus
+            className={fieldClass}
+            onCommit={(recentMessages) => onChange({ ...markerConfig, recentHistoryOptions: { recentMessages } })}
+          />
+        ) : (
+          <DraftNumberInput
+            id={fieldId}
+            allowEmpty
+            value={markerConfig.chatHistoryOptions?.maxMessages ?? null}
+            min={1}
+            selectOnFocus
+            placeholder={localizeUi("ui.presets.sectionstab.maxMessagesAll")}
+            className={fieldClass}
+            onCommit={(maxMessages) => {
+              const { maxMessages: _previous, ...options } = markerConfig.chatHistoryOptions ?? {};
+              const chatHistoryOptions = maxMessages === null ? options : { ...options, maxMessages };
+              onChange({
+                ...markerConfig,
+                chatHistoryOptions: Object.keys(chatHistoryOptions).length > 0 ? chatHistoryOptions : undefined,
+              });
+            }}
+          />
+        )}
+        <HelpTooltip
+          wide
+          text={
+            recent
+              ? localizeUi("ui.presets.sectionstab.recentMessagesHelp")
+              : localizeUi("ui.presets.sectionstab.maxMessagesHelp")
+          }
+        />
+      </div>
+      {warning && (
+        <p className="text-[var(--warning)]" role="status">
+          {localizeUi(`ui.presets.sectionstab.recentHistoryWarning.${warning}`)}
+        </p>
+      )}
     </div>
   );
 }

@@ -1,8 +1,9 @@
 import { allowsDefaultChatModel } from "../../services/llm/local-context-limit.js";
 import { applyChatModelOverride, readChatModelOverride } from "../../services/generation/connection-resolution.js";
+import { configuredPersonaPools } from "../../services/agents/persona-stat-bars.js";
 import type { FastifyInstance } from "fastify";
 import type { ConversationPresenceSkips } from "./conversation-presence-runtime.js";
-import { randomUUID } from "crypto";
+import { randomUUID } from "node:crypto";
 import { logger, logDebugOverride } from "../../lib/logger.js";
 import {
   activeWardrobeReferenceImages,
@@ -41,6 +42,7 @@ import {
   wardrobeOutfitChoices,
   TRACKER_WARDROBE_DESCRIPTION_MAX,
   type WardrobeSpriteLink,
+  type PersonaWardrobeChoices,
   activeWardrobeOutfitText,
   buildChatImageGenerationRecord,
   parseManagedGenerationParameterDefinitions,
@@ -153,7 +155,10 @@ import { injectMemoryRecallContext } from "../../services/generation/memory-reca
 import { buildCommittedTrackerSections } from "../../services/generation/committed-tracker-context.js";
 import {
   loadCharacterTrackerFieldsOff,
+  loadPersonaStatsFieldSettings,
+  omitPersonaStatsFieldsFromAgentContext,
   omitCharacterTrackerFieldsFromAgentContext,
+  resolveLivePromptPools,
 } from "../../services/agents/agent-tracker-context.js";
 import { buildDirectorSecretPlotAgent } from "../../services/generation/director-secret-plot-runtime.js";
 import {
@@ -364,6 +369,10 @@ import {
 } from "../../services/generation/illustrator-background-generation.js";
 import {
   runManualIllustratorRequest,
+  withManualIllustratorCast,
+  readManualIllustratorPickedCast,
+  resolveManualIllustratorCastNames,
+  withManualIllustratorCastRequest,
   writeManualIllustratorPromptPlan,
 } from "../../services/generation/illustrator-manual-prompt-generation.js";
 import {
@@ -389,6 +398,7 @@ import {
 import type { GameNpc } from "@marinara-engine/shared";
 import {
   applyAgentResultEffect,
+  personaWardrobeOwner,
   type BackgroundEffectTarget,
   type LorebookEffectTarget,
   type SpriteEffectTarget,
@@ -442,6 +452,8 @@ type PersonaContext = {
   wardrobeSpriteLink?: WardrobeSpriteLink | null;
   /** Every sprite folder the wardrobe links, worn or not (#10095): unworn ones stay out of a plain roll. */
   wardrobeSpriteFolderIds?: string[];
+  /** The outfits and Forms Persona Stats may change (#10465). */
+  wardrobeChoices?: PersonaWardrobeChoices | null;
   /** Other names (`nameAliases`) of the user identity. */
   nameAliases?: string[];
   personaAvatarPath?: string | null;
@@ -769,6 +781,8 @@ async function executeManualIllustratorPromptRequest(args: {
   debugMode: boolean;
   /** Scene guidance typed after /illustrate template=…, depicted by the selected Prompt Mode's writer. */
   request?: string;
+  /** The people /illustrate characters="…" picked: the picture's cast, as for [illustrate: characters="…"]. */
+  characterNames?: string[];
   writerReferences: RetryWriterReferences;
 }): Promise<AgentResult> {
   const startedAt = Date.now();
@@ -814,7 +828,15 @@ async function executeManualIllustratorPromptRequest(args: {
       signal: args.agentContext.signal,
       debugLog: (message, ...values) => logDebugOverride(args.debugMode || isDebugAgentsEnabled(), message, ...values),
       // The writer already followed the style profile, so the image step doesn't append its text again.
-      data: { _styleProfileInstructionApplied: true },
+      data: {
+        _styleProfileInstructionApplied: true,
+        ...(args.characterNames?.length
+          ? {
+              characters: resolveManualIllustratorCastNames(args.agentContext, args.characterNames),
+              pickedCharacters: args.characterNames,
+            }
+          : {}),
+      },
     });
   } catch (error) {
     return {
@@ -1030,6 +1052,7 @@ async function resolvePersonaContext(
     wardrobeOutfitTags: persona.wardrobeOutfitTags,
     wardrobeSpriteLink: persona.wardrobeSpriteLink,
     wardrobeSpriteFolderIds: persona.wardrobeSpriteFolderIds,
+    wardrobeChoices: persona.wardrobeChoices,
     nameAliases: persona.nameAliases ?? [],
   };
 }
@@ -1554,6 +1577,11 @@ async function buildRetryAgentContext(args: {
         personaStats: personaContext.personaStats,
         rpgStats: personaContext.rpgStats,
         wardrobeOutfitTags: personaContext.wardrobeOutfitTags ?? null,
+        // A persona that is one of the chat's characters, active or not, is the Character Tracker's (#10465).
+        wardrobeChoices:
+          personaContext.wardrobeChoices && !allCharacterIds.includes(personaContext.wardrobeChoices.id)
+            ? personaContext.wardrobeChoices
+            : null,
         nameAliases: personaContext.nameAliases ?? [],
       },
       resolvePersonaPromptText,
@@ -1719,6 +1747,17 @@ async function buildRetryAgentContext(args: {
   // Fields switched off in the Character Tracker's settings stay out of every prompt (#10266).
   const characterFieldsOff = await loadCharacterTrackerFieldsOff(agentsStore);
   omitCharacterTrackerFieldsFromAgentContext(agentContext, characterFieldsOff);
+  const personaFieldSettings = await loadPersonaStatsFieldSettings(agentsStore);
+  const livePools = await resolveLivePromptPools({
+    agentsEnabled: isChatAgentsEnabled(chatMeta),
+    activeAgentIds: activeTrackerTypes,
+    personaFieldSettings,
+    characterFieldsOff,
+    readSnapshot: () => agentContext.gameState,
+  });
+  agentContext.personaPoolsLive = livePools.personaPoolsLive;
+  agentContext.liveCharacterPoolKeys = livePools.liveCharacterPoolKeys;
+  omitPersonaStatsFieldsFromAgentContext(agentContext, personaFieldSettings);
   const beholderConfig =
     readsTrackerState && chatMode === "roleplay" && activeTrackerTypes.has("beholder")
       ? await agentsStore.getByType("beholder")
@@ -1732,6 +1771,7 @@ async function buildRetryAgentContext(args: {
       : null,
     wrapFormat,
     characterFieldsOff,
+    personaFieldSettings,
   });
 
   // CYOA re-rolls: inject the previous choices so the agent generates a fresh,
@@ -1843,8 +1883,8 @@ async function buildRetryAgentContext(args: {
     )
   ) {
     try {
-      const { readdirSync, readFileSync, existsSync } = await import("fs");
-      const { join, extname } = await import("path");
+      const { readdirSync, readFileSync, existsSync } = await import("node:fs");
+      const { join, extname } = await import("node:path");
       const availableBackgrounds: Array<{
         filename: string;
         tags: string[];
@@ -3596,6 +3636,9 @@ async function applyRetryResultEffects(args: {
     resolvedAgents.find((entry) => entry.resolved.type === "character-tracker")?.resolved.settings ?? null;
   const retryTrackerEffects: TrackerEffectTarget = {
     db: app.db,
+    personaStats: agentContext.persona?.personaStats,
+    personaPools: configuredPersonaPools(agentContext.persona?.rpgStats),
+    personaWardrobe: personaWardrobeOwner(agentContext.persona),
     canEditTrackers: (trackerResult) => customAgentCanApplyRetryResult(trackerResult, resolvedAgents, "edit_trackers"),
     loadSnapshot: loadRetryTargetGameStateSnapshot,
     emitGameStatePatch: (patch) => sendSseEvent(reply, { type: "game_state_patch", data: patch }),
@@ -3981,6 +4024,8 @@ async function applyRetryResultEffects(args: {
         const negativePrompt = ((illData.negativePrompt as string) ?? "").trim();
         const style = ((illData.style as string) ?? "").trim();
         const illCharacters = Array.isArray(illData.characters) ? (illData.characters as string[]) : [];
+        // A cast picked in /illustrate: the image step resolves those people as picked and infers no one from the text.
+        const pickedCast = readManualIllustratorPickedCast(illData);
 
         if (shouldGenerate && imagePrompt) {
           const rawImagePositivePrompt = imagePromptAgent?.resolved.settings?.imagePositivePrompt;
@@ -4071,9 +4116,15 @@ async function applyRetryResultEffects(args: {
                 messageId: retryMessageId,
                 request: [imagePrompt, writtenMotion].filter(Boolean).join("\n"),
                 withoutPicture: true,
+                castNames: pickedCast ?? undefined,
               });
               assertRetryActive();
-              const cast = await clipTools.resolveClipCast(illCharacters, prompt, clipOnlyFrame !== "none");
+              const cast = await clipTools.resolveClipCast(
+                pickedCast ?? illCharacters,
+                prompt,
+                clipOnlyFrame !== "none",
+                !!pickedCast,
+              );
               const video = await generateRoleplayClip(app.db, {
                 chatId,
                 chatMeta: chatMeta,
@@ -4232,7 +4283,7 @@ async function applyRetryResultEffects(args: {
               personaGallery: createPersonaGalleryStorage(app.db),
               // The same cast its clips use: the chat's characters, a character used as the user, and the persona.
               ...clipCast,
-              requestedNames: illCharacters.filter((name): name is string => typeof name === "string"),
+              requestedNames: pickedCast ?? illCharacters.filter((name): name is string => typeof name === "string"),
               promptText: [
                 [...agentContext.recentMessages].reverse().find((message) => message.role === "user")?.content ?? "",
                 imagePrompt,
@@ -4243,6 +4294,7 @@ async function applyRetryResultEffects(args: {
               fallbackToChatCharacters: false,
               includeReferenceImages: useAvatarRefs,
               includePersonaWhenMentionedInPrompt: false,
+              ...(pickedCast ? { inferCharactersFromPrompt: false } : {}),
               includeWardrobeExtras: imageConnectionTakesEntryPictures(imgConnFull),
               // A reference budget picks among all of them (#10227); without one the location keeps a slot.
               maxReferences: spatialLocationReferenceImage && referenceRoom === null ? 5 : 6,
@@ -4640,6 +4692,7 @@ async function applyRetryResultEffects(args: {
                             request: "",
                             withoutPicture: false,
                             referenceImagePrompt: imagePrompt,
+                            castNames: pickedCast ?? undefined,
                           })),
                         // Filed under the people the picture shows (and the persona), as the picture is.
                         characterIds: referenceResolution.personaId
@@ -4657,12 +4710,20 @@ async function applyRetryResultEffects(args: {
                           messageId: retryMessageId,
                           request: [imagePrompt, writtenMotion].filter(Boolean).join("\n"),
                           withoutPicture: true,
+                          castNames: pickedCast ?? undefined,
                         }),
                         firstFrame: videoFirstFrame,
                         avatar:
                           videoFirstFrame === "none"
                             ? null
-                            : (await clipTools.resolveClipCast(illCharacters, imagePrompt, true)).avatar,
+                            : (
+                                await clipTools.resolveClipCast(
+                                  pickedCast ?? illCharacters,
+                                  imagePrompt,
+                                  true,
+                                  !!pickedCast,
+                                )
+                              ).avatar,
                         characterIds: referenceResolution.personaId
                           ? [...referenceResolution.characterIds, referenceResolution.personaId]
                           : referenceResolution.characterIds,
@@ -4989,6 +5050,27 @@ export async function runRetrySetupPhase<T>(signal: AbortSignal, operation: () =
   return result;
 }
 
+/** The most people one manual illustration can name, and the longest name. */
+const ILLUSTRATOR_CHARACTER_NAMES_MAX = 12;
+const ILLUSTRATOR_CHARACTER_NAME_MAX_LENGTH = 100;
+
+/**
+ * The names `/illustrate characters="…"` picked, trimmed and de-duplicated. `undefined` when none were given; `null`
+ * (a 400) when the value is not a list of at most 12 non-empty strings of at most 100 characters.
+ */
+export function parseIllustratorCharacterNames(raw: unknown): string[] | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > ILLUSTRATOR_CHARACTER_NAMES_MAX) return null;
+  const names: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") return null;
+    const name = entry.trim();
+    if (!name || name.length > ILLUSTRATOR_CHARACTER_NAME_MAX_LENGTH) return null;
+    if (!names.some((existing) => existing.toLowerCase() === name.toLowerCase())) names.push(name);
+  }
+  return names.length > 0 ? names : undefined;
+}
+
 /**
  * A Guided CYOA re-roll's direction, trimmed and bounded like `illustratorRequest`. `undefined` when none was typed;
  * `null` (a 400) when the value is not a string or the retry re-rolls anything besides the CYOA choices, because an
@@ -5038,6 +5120,8 @@ export async function registerRetryAgentsRoute(
       illustratorMessageRange?: unknown;
       /** Scene guidance from /illustrate template=…: the manual prompt writer depicts it. */
       illustratorRequest?: unknown;
+      /** Who /illustrate characters="…" picked: the manual prompt writer depicts only these people. */
+      illustratorCharacterNames?: unknown;
       /** Force image generation for retried custom image agents' results (snapshot button, #4682). */
       forceImageGeneration?: boolean;
       lorebookKeeperBackfill?: boolean;
@@ -5075,6 +5159,7 @@ export async function registerRetryAgentsRoute(
       illustratorStillOnly = false,
       illustratorMessageRange,
       illustratorRequest: rawIllustratorRequest,
+      illustratorCharacterNames: rawIllustratorCharacterNames,
       forceImageGeneration = false,
       lorebookKeeperBackfill = false,
       customLorebookBackfill = false,
@@ -5142,6 +5227,13 @@ export async function registerRetryAgentsRoute(
     // Trimmed and bounded like beholderDirective.
     const illustratorRequest =
       typeof rawIllustratorRequest === "string" ? rawIllustratorRequest.trim().slice(0, 2000) || undefined : undefined;
+    const illustratorCharacterNames = parseIllustratorCharacterNames(rawIllustratorCharacterNames);
+    if (
+      illustratorCharacterNames === null ||
+      (illustratorCharacterNames && (!isManualIllustratorImageRequest || illustratorPromptReviewOverride))
+    ) {
+      return reply.status(400).send({ error: "Invalid Illustrator character names" });
+    }
     const cyoaGuidance = parseCyoaGuidance(rawCyoaGuidance, agentTypes);
     if (cyoaGuidance === null) {
       return reply.status(400).send({ error: "Invalid CYOA guidance" });
@@ -5964,6 +6056,8 @@ export async function registerRetryAgentsRoute(
         );
       }
       const preparedCapabilityContexts = new Map<string, AgentContext>();
+      // /illustrate characters="…": the writer's cast, references and captions follow the picked names.
+      const manualIllustratorContext = withManualIllustratorCast(agentContext, illustratorCharacterNames);
       const rawResults = illustratorPromptReviewOverride
         ? [
             {
@@ -6001,10 +6095,19 @@ export async function registerRetryAgentsRoute(
                   chatMeta,
                   conns,
                   illustratorEntry: nonLorebookAgents[0]!,
-                  agentContext,
+                  agentContext: manualIllustratorContext,
                   debugMode,
-                  request: illustratorRequest,
-                  writerReferences: retryWriterReferences({ app, chat, chatId, chatMeta, conns, chars, agentContext }),
+                  request: withManualIllustratorCastRequest(illustratorRequest, illustratorCharacterNames),
+                  characterNames: illustratorCharacterNames,
+                  writerReferences: retryWriterReferences({
+                    app,
+                    chat,
+                    chatId,
+                    chatMeta,
+                    conns,
+                    chars,
+                    agentContext: manualIllustratorContext,
+                  }),
                 }),
               ]
             : nonLorebookAgents.length > 0

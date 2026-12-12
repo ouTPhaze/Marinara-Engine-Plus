@@ -456,6 +456,8 @@ test("Roleplay interruptions trim the latest message and restore its original sa
 
 async function openChat(page: Page, chatId: string, state = {}) {
   page.setDefaultTimeout(10_000);
+  // The first load on a cold dev server compiles the app and can take longer than an action may.
+  page.setDefaultNavigationTimeout(30_000);
   await page.route("**/api/app-settings/ui", (route) => route.fulfill({ json: { value: "" } }));
   await seedUIState(page, {
     hasCompletedOnboarding: true,
@@ -611,7 +613,7 @@ for (const responseOrder of ["manual", "smart"] as const) {
   });
 }
 
-test("Conversation Trigger Response makes the chosen character reply now, guided by the draft (#10225)", async ({
+test("Conversation Trigger Response makes the chosen character reply now, guided by the draft (#10225) @desktop-only", async ({
   page,
   request,
 }, info) => {

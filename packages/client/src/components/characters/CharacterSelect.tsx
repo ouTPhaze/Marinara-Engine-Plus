@@ -20,7 +20,7 @@ export type PersonaChoice = { persona: string } | { character: string } | null;
 
 type CommonProps = Pick<
   CharacterPickerListProps,
-  "exclude" | "nonePicked" | "unavailable" | "badge" | "onCreate" | "withCharacters" | "busy" | "onPickGroup"
+  "exclude" | "nonePicked" | "unavailable" | "badge" | "onCreate" | "withCharacters" | "busy" | "onPickGroup" | "pinned"
 > & {
   /** `picker` (default): a field. `menu`: a Settings label/value row. `controlled`: no trigger. */
   variant?: "picker" | "menu" | "controlled";
@@ -196,8 +196,11 @@ export function CharacterSelect(props: CharacterSelectProps) {
     title ??
     (typeof label === "string" ? label : t(isPersona ? "navigation.topbar.personas" : "ui.characterselect.characters"));
 
-  // A multiple pick shows how many are picked in the title, since there is no footer to say it.
-  const windowTitle = props.multiple && items.length > 0 ? `${baseTitle} · ${items.length}` : baseTitle;
+  // A multiple pick shows how many are picked in the title, since there is no footer to say it. It counts the picked
+  // ids as the list's pills do (a deleted card still counts), not `items`: the controlled variant loads no list to
+  // name them from, so a stale or missing cache read "· 3" with nine picked.
+  const pickedCount = [...personaIds, ...characterIds].filter((id) => !props.exclude?.includes(id)).length;
+  const windowTitle = props.multiple && pickedCount > 0 ? `${baseTitle} · ${pickedCount}` : baseTitle;
 
   const close = () => {
     setOpen(false);
@@ -243,6 +246,7 @@ export function CharacterSelect(props: CharacterSelectProps) {
       withCharacters={props.withCharacters}
       busy={props.busy}
       exclude={props.exclude}
+      pinned={props.pinned}
       nonePicked={props.nonePicked}
       defaultChoice={
         props.defaultChoice && !props.multiple

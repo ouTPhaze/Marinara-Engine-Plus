@@ -1,4 +1,5 @@
 import { insertLibraryItems } from "../../lib/library-order";
+import { requestCloseAllSurfaces } from "../../lib/back-layers";
 import { librarySortOptions } from "../../lib/library-sort-options";
 import { useLibraryFolderDrag } from "../../hooks/use-library-folder-drag";
 import { useLibraryOrder } from "../../hooks/use-library-order";
@@ -12,7 +13,6 @@ import {
   Trash2,
   Plus,
   Check,
-  Download,
   GitBranch,
   AlertTriangle,
   X,
@@ -22,11 +22,10 @@ import {
   FolderPlus,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   CheckSquare,
   Square as SquareIcon,
   ArrowUpDown,
-  Tag,
+  MoreHorizontal,
   Loader2,
   PhoneIncoming,
   CalendarClock,
@@ -66,7 +65,13 @@ import {
   showConfirmDialog,
 } from "../../lib/app-dialogs";
 import { folderTree, MAX_FOLDER_DEPTH, nestFolders, withFolderDescendants } from "../../lib/folder-tree";
-import { isMobileShellViewport, selectSidebarShown, useUIStore, type UserStatus } from "../../stores/ui.store";
+import {
+  isEditorFloating,
+  isMobileShellViewport,
+  selectSidebarShown,
+  useUIStore,
+  type UserStatus,
+} from "../../stores/ui.store";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
 import { chatBackgroundMetadataToUrl } from "../../lib/backgrounds";
 import { formatRelativeContact } from "../../lib/relative-time";
@@ -83,6 +88,11 @@ import { PanelErrorState, PanelListSkeleton } from "../ui/PanelStates";
 import { Select } from "../ui/Select";
 import { Tabs } from "../ui/Tabs";
 import { ACTION_BUTTON_LAYOUT, ActionContent, useActionIconsFit } from "../ui/LibraryToolbar";
+import { ContextMenu } from "../ui/ContextMenu";
+import { ImportFileModal, type ImportFileResult } from "../modals/ImportFileModal";
+import { ImportExportModal } from "../modals/ImportExportModal";
+import { formatZipReadError, isZipFile, readFilesFromZip } from "../../lib/read-zip-text";
+import type { LibraryFolder } from "../../hooks/use-library-folders";
 import { toast } from "sonner";
 import {
   BACKGROUND_THUMBNAIL_WIDTH,
@@ -111,6 +121,8 @@ import {
 } from "../../lib/chat-recency";
 import { sortPanelFolders } from "../../lib/panel-sort";
 import { getCurrentGameGroupRepresentative } from "../../lib/game-session-resolution";
+import { TagFilterActiveChips, TagFilterPicker } from "../ui/TagFilterPicker";
+import { matchesTagFilter, type TagMatchMode } from "../../lib/tag-filter";
 import { api } from "../../lib/api-client";
 import { EXPORT_FAILED_TOAST_ID } from "../../lib/file-download";
 import { describeChatImportNotes, type STChatImportNote } from "../../lib/st-import-report";
@@ -283,7 +295,6 @@ export function ChatSidebar() {
   const chatListBackgrounds = useUIStore((s) => s.chatListBackgrounds);
   const hasAnyDetailOpen = useUIStore((s) => s.hasAnyDetailOpen);
   const editorDirty = useUIStore((s) => s.editorDirty);
-  const closeAllDetails = useUIStore((s) => s.closeAllDetails);
   const setSidebarOpen = useUIStore((s) => s.setSidebarOpen);
   const sidebarIsOpen = useUIStore(selectSidebarShown);
   // In its floating window the window's header stands in for this one (#10065).
@@ -317,8 +328,9 @@ export function ChatSidebar() {
   const manualOrder = useLibraryOrder("chat");
   const { active: manualOrderActive, orderItems: orderLibraryItems } = manualOrder;
   const [sort, setSort] = useState<ChatSortOption>("recent");
-  const [activeTag, setActiveTag] = useState<string | null>(null);
-  const [tagsExpanded, setTagsExpanded] = useState(false);
+  const [includedTags, setIncludedTags] = useState<string[]>([]);
+  const [excludedTags, setExcludedTags] = useState<string[]>([]);
+  const [tagMode, setTagMode] = useState<TagMatchMode>("all");
   const [activeTab, setActiveTab] = useState<"conversation" | "roleplay" | "game">("conversation");
   const [scheduleManagerOpen, setScheduleManagerOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -335,7 +347,6 @@ export function ChatSidebar() {
 
   const [draggedChatId, setDraggedChatId] = useState<string | null>(null);
   const [isRootDropTarget, setIsRootDropTarget] = useState(false);
-  const chatImportInputRef = useRef<HTMLInputElement>(null);
   const chatActionsRef = useRef<HTMLDivElement>(null);
   const suppressTouchDragClickRef = useRef(false);
 
@@ -369,8 +380,8 @@ export function ChatSidebar() {
     handledShortcutRef.current = chatModeShortcutRequest;
     setActiveTab(chatModeShortcutRequest.mode);
     setSearchQuery("");
-    setActiveTag(null);
-    setTagsExpanded(false);
+    setIncludedTags([]);
+    setExcludedTags([]);
     exitMultiSelect();
   }, [chatModeShortcutRequest, exitMultiSelect]);
 
@@ -380,8 +391,8 @@ export function ChatSidebar() {
     if (shownTabRef.current === activeTab) return;
     shownTabRef.current = activeTab;
     exitMultiSelect();
-    setActiveTag(null);
-    setTagsExpanded(false);
+    setIncludedTags([]);
+    setExcludedTags([]);
   }, [activeTab, exitMultiSelect]);
 
   const modeChats = useMemo(
@@ -432,17 +443,25 @@ export function ChatSidebar() {
   }, [modeChats]);
 
   useEffect(() => {
-    if (activeTag && !allTags.includes(activeTag)) {
-      setActiveTag(null);
-    }
-  }, [activeTag, allTags]);
+    const tagSet = new Set(allTags);
+    setIncludedTags((prev) => {
+      const next = prev.filter((tag) => tagSet.has(tag));
+      return next.length === prev.length ? prev : next;
+    });
+    setExcludedTags((prev) => {
+      const next = prev.filter((tag) => tagSet.has(tag));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [allTags]);
+
+  const hasTagFilter = includedTags.length > 0 || excludedTags.length > 0;
 
   const filtered = useMemo(() => {
     const query = normalizeTextForMatch(searchQuery);
 
     return modeChats.filter((chat) => {
       const tags = getChatTags(chat);
-      if (activeTag && !tags.includes(activeTag)) return false;
+      if (hasTagFilter && !matchesTagFilter(tags, includedTags, excludedTags, tagMode)) return false;
       if (!query) return true;
 
       const characterNames = normalizeChatCharacterIds((chat as { characterIds?: unknown }).characterIds)
@@ -458,7 +477,7 @@ export function ChatSidebar() {
         characterNames.some((name) => includesTextForMatch(name, query))
       );
     });
-  }, [modeChats, searchQuery, activeTag, charLookup]);
+  }, [modeChats, searchQuery, hasTagFilter, includedTags, excludedTags, tagMode, charLookup]);
 
   // ── Branch trees ──
   // A group's branches already know their parents (metadata.branchParentChatId), so this only decides
@@ -617,7 +636,7 @@ export function ChatSidebar() {
     }
     return new Map(Array.from(map, ([folderId, ids]) => [folderId, ids.size]));
   }, [modeChats]);
-  const chatListFilterActive = searchQuery.trim().length > 0 || activeTag !== null;
+  const chatListFilterActive = searchQuery.trim().length > 0 || hasTagFilter;
 
   const [localFolderOrder, setLocalFolderOrder] = useState<string[]>([]);
   useEffect(() => {
@@ -701,8 +720,8 @@ export function ChatSidebar() {
       // user is actively browsing search results and shouldn't lose them).
       if (!internalNavRef.current) {
         setSearchQuery("");
-        setActiveTag(null);
-        setTagsExpanded(false);
+        setIncludedTags([]);
+        setExcludedTags([]);
       }
       internalNavRef.current = false;
       s.tabSynced = true;
@@ -762,9 +781,10 @@ export function ChatSidebar() {
         return;
       }
 
-      // Close any open detail editors so the chat area is visible
-      if (hasAnyDetailOpen()) {
-        closeAllDetails();
+      // Close any open detail editors so the chat area is visible. A floating one stays over it (#10447) and
+      // forgets where it would go back to once the new chat opens.
+      if (hasAnyDetailOpen() && !isEditorFloating(useUIStore.getState(), isMobileShellViewport())) {
+        useUIStore.getState().revealChat();
       }
       // Resolve the user's starred default settings profile for this mode.
       const presets = chatPresetsData ?? [];
@@ -781,7 +801,18 @@ export function ChatSidebar() {
           promptPresetId: starred?.settings.promptPresetId ?? undefined,
         },
         {
-          onSuccess: (chat) => {
+          onSuccess: async (chat) => {
+            const ui = useUIStore.getState();
+            const chatBefore = useChatStore.getState().activeChatId;
+            if (ui.hasAnyDetailOpen()) {
+              // Floating, the editor stays over the new chat. Docked back to a full page while the chat was being
+              // created, it closes behind the unsaved-changes guard like any other.
+              if (isEditorFloating(ui, isMobileShellViewport())) ui.revealChat();
+              // Kept editing: the new chat stays in the list, unopened, and nothing queues behind the editor.
+              else if (!(await requestCloseAllSurfaces())) return;
+              // Another chat picked while the editor saved is the newer choice: the new one stays in the list.
+              if (useChatStore.getState().activeChatId !== chatBefore) return;
+            }
             setActiveChatId(chat.id);
             if (isMobileShellViewport()) setSidebarOpen(false);
             useChatStore.getState().setShouldOpenSettings(true);
@@ -804,7 +835,6 @@ export function ChatSidebar() {
       setPendingNewChatMode,
       setSidebarOpen,
       hasAnyDetailOpen,
-      closeAllDetails,
       chatPresetsData,
       applyChatPreset,
     ],
@@ -814,53 +844,93 @@ export function ChatSidebar() {
     handleNewChat(activeTab);
   }, [handleNewChat, activeTab]);
 
-  const handleImportChatFile = useCallback(
-    async (event: React.ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
-      event.target.value = "";
-      if (!file) return;
+  const [chatImportModalOpen, setChatImportModalOpen] = useState(false);
+  const [chatImportExportOpen, setChatImportExportOpen] = useState(false);
+  const [chatMoreMenu, setChatMoreMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
 
+  const importChatFiles = useCallback(
+    async (files: File[]): Promise<ImportFileResult[]> => {
       setIsImportingChat(true);
-      try {
-        const formData = new FormData();
-        formData.append("file", file);
-        // No mode: the server uses the file's own type, else Roleplay, and the list switches to that tab.
-        const data = await api.upload<{
-          success?: boolean;
-          chatId?: string;
-          mode?: "conversation" | "roleplay" | "game";
-          error?: string;
-          messagesImported?: number;
-          importNotes?: STChatImportNote[];
-        }>("/import/st-chat", formData);
-        if (data.success === false || data.error) {
-          toast.error(
-            localizeUi("ui.layout.chatsidebar.importFailedValue1", {
-              value1: data.error ?? localizeUi("ui.layout.chatsidebar.unknownError"),
-            }),
-          );
-          return;
+      const nextResults: ImportFileResult[] = [];
+      const expandedFiles: File[] = [];
+      for (const file of files) {
+        if (isZipFile(file)) {
+          try {
+            const unpacked = await readFilesFromZip(file, [".jsonl"]);
+            if (unpacked.length === 0) {
+              nextResults.push({
+                filename: file.name,
+                success: false,
+                message: localizeUi("ui.modals.import.zipNoMatchingFiles"),
+              });
+            } else {
+              expandedFiles.push(...unpacked);
+            }
+          } catch (error) {
+            nextResults.push({
+              filename: file.name,
+              success: false,
+              message: formatZipReadError(error, localizeUi),
+            });
+          }
+        } else {
+          expandedFiles.push(file);
         }
+      }
 
-        // What came along (Author's Note, persona) and what didn't, so nothing is lost silently.
-        const notes = describeChatImportNotes(data.importNotes, localizeUi);
-        toast.success(
-          localizeUi("ui.layout.chatsidebar.importedValue1Messages", { value1: data.messagesImported ?? 0 }),
-          notes.length > 0 ? { description: notes.join(" "), duration: 8000 } : undefined,
-        );
-        await refetchChats();
-        // Show the tab the chat landed in, so it is in the list.
-        if (data.mode) setActiveTab(data.mode);
-        if (data.chatId) setActiveChatId(data.chatId);
-      } catch (error) {
-        toast.error(
-          error instanceof Error
-            ? localizeUi("ui.layout.chatsidebar.importFailedValue1", { value1: error.message })
-            : localizeUi("chat.branches.importFailed"),
-        );
+      let lastMode: "conversation" | "roleplay" | "game" | undefined;
+      let lastChatId: string | undefined;
+      let anySuccess = false;
+      try {
+        for (const file of expandedFiles) {
+          try {
+            const formData = new FormData();
+            formData.append("file", file);
+            const data = await api.upload<{
+              success?: boolean;
+              chatId?: string;
+              mode?: "conversation" | "roleplay" | "game";
+              error?: string;
+              messagesImported?: number;
+              importNotes?: STChatImportNote[];
+            }>("/import/st-chat", formData);
+            if (data.success === false || data.error) {
+              nextResults.push({
+                filename: file.name,
+                success: false,
+                message: data.error ?? localizeUi("ui.layout.chatsidebar.unknownError"),
+              });
+              continue;
+            }
+            anySuccess = true;
+            if (data.mode) lastMode = data.mode;
+            if (data.chatId) lastChatId = data.chatId;
+            const notes = describeChatImportNotes(data.importNotes, localizeUi);
+            nextResults.push({
+              filename: file.name,
+              success: true,
+              message: localizeUi("ui.layout.chatsidebar.importedValue1Messages", {
+                value1: data.messagesImported ?? 0,
+              }),
+              details: notes.length > 0 ? notes : undefined,
+            });
+          } catch (error) {
+            nextResults.push({
+              filename: file.name,
+              success: false,
+              message: error instanceof Error ? error.message : localizeUi("chat.branches.importFailed"),
+            });
+          }
+        }
+        if (anySuccess) {
+          await refetchChats();
+          if (lastMode) setActiveTab(lastMode);
+          if (lastChatId) setActiveChatId(lastChatId);
+        }
       } finally {
         setIsImportingChat(false);
       }
+      return nextResults;
     },
     [refetchChats, setActiveChatId, localizeUi],
   );
@@ -868,11 +938,7 @@ export function ChatSidebar() {
   const activeModeConfig = MODE_CONFIG[activeTab] ?? MODE_CONFIG.conversation;
   const chatActionIcons = useActionIconsFit(
     chatActionsRef,
-    [
-      localizeUi("ui.librarytoolbar.add"),
-      localizeUi("ui.librarytoolbar.import"),
-      localizeUi("ui.librarytoolbar.select"),
-    ].join("\n"),
+    [localizeUi("ui.librarytoolbar.add"), localizeUi("ui.librarytoolbar.importExport")].join("\n"),
   );
   const activeModeHasChats = modeChats.length > 0;
 
@@ -1059,24 +1125,28 @@ export function ChatSidebar() {
     exitMultiSelect();
   }, [selectedChatIds, deleteChat, activeChatId, setActiveChatId, exitMultiSelect, localizeUi]);
 
-  const handleBatchExport = useCallback(async () => {
-    if (selectedChatIds.size === 0) return;
-    try {
-      await bulkExportChats.mutateAsync({
-        chatIds: [...selectedChatIds],
-        format: "jsonl",
-        scope: "selected",
-      });
-      exitMultiSelect();
-    } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? localizeUi("ui.layout.chatsidebar.exportFailedValue1", { value1: err.message })
-          : localizeUi("ui.layout.chatsidebar.exportFailed"),
-        { id: EXPORT_FAILED_TOAST_ID },
-      );
-    }
-  }, [selectedChatIds, bulkExportChats, exitMultiSelect, localizeUi]);
+  const handleBatchExport = useCallback(
+    async (overrideIds?: string[]) => {
+      const chatIds = overrideIds ?? [...selectedChatIds];
+      if (chatIds.length === 0) return;
+      try {
+        await bulkExportChats.mutateAsync({
+          chatIds,
+          format: "jsonl",
+          scope: "selected",
+        });
+        if (!overrideIds) exitMultiSelect();
+      } catch (err) {
+        toast.error(
+          err instanceof Error
+            ? localizeUi("ui.layout.chatsidebar.exportFailedValue1", { value1: err.message })
+            : localizeUi("ui.layout.chatsidebar.exportFailed"),
+          { id: EXPORT_FAILED_TOAST_ID },
+        );
+      }
+    },
+    [selectedChatIds, bulkExportChats, exitMultiSelect, localizeUi],
+  );
 
   const [movingSelected, setMovingSelected] = useState(false);
 
@@ -1116,7 +1186,10 @@ export function ChatSidebar() {
   const openChat = useCallback(
     async (chatId: string) => {
       if (hasAnyDetailOpen()) {
-        if (editorDirty && !hasEditorLeaveHandler(useUIStore.getState())) {
+        const ui = useUIStore.getState();
+        // A section editor floating over the chat stays open over the next one (#10447): nothing to discard.
+        const floating = isEditorFloating(ui, isMobileShellViewport());
+        if (!floating && editorDirty && !hasEditorLeaveHandler(ui)) {
           if (
             !(await showConfirmDialog({
               title: localizeUi("ui.layout.chatsidebar.unsavedChanges"),
@@ -1128,13 +1201,13 @@ export function ChatSidebar() {
             return;
           }
         }
-        closeAllDetails();
+        ui.revealChat();
       }
       internalNavRef.current = true;
       setActiveChatId(chatId);
       if (isMobileShellViewport()) setSidebarOpen(false);
     },
-    [hasAnyDetailOpen, editorDirty, closeAllDetails, setActiveChatId, setSidebarOpen, localizeUi],
+    [hasAnyDetailOpen, editorDirty, setActiveChatId, setSidebarOpen, localizeUi],
   );
 
   // ── Chat row renderer (shared between unfiled + folder sections) ──
@@ -1775,15 +1848,8 @@ export function ChatSidebar() {
         />
       </div>
 
-      {/* New, Import and Select, labelled as in the other sidebars (LibraryToolbar's action row). */}
+      {/* Add and Import / Export: two equal halves aligned with LibraryToolbar's action row. */}
       <div ref={chatActionsRef} className="flex gap-2 px-3 pt-2">
-        <input
-          ref={chatImportInputRef}
-          type="file"
-          accept=".jsonl"
-          className="hidden"
-          onChange={handleImportChatFile}
-        />
         <button
           onClick={handleNewChatFromTab}
           disabled={createChat.isPending}
@@ -1803,26 +1869,18 @@ export function ChatSidebar() {
           />
         </button>
         <button
-          onClick={() => chatImportInputRef.current?.click()}
+          type="button"
+          onClick={() => setChatImportExportOpen(true)}
           disabled={isImportingChat}
           className={cn("mari-chrome-control mari-chrome-control--primary", ACTION_BUTTON_LAYOUT)}
-          title={localize(isImportingChat ? "Importing chat" : "Import SillyTavern or Marinara chat JSONL")}
-          aria-label={localize(isImportingChat ? "Importing chat" : "Import SillyTavern or Marinara chat JSONL")}
+          title={localizeUi("ui.modals.importExport.chatsTitle")}
+          aria-label={localizeUi("ui.modals.importExport.chatsTitle")}
         >
-          <ActionContent icon={Download} label={localizeUi("ui.librarytoolbar.import")} showIcon={chatActionIcons} />
-        </button>
-        <button
-          onClick={() => (multiSelectMode ? exitMultiSelect() : setMultiSelectMode(true))}
-          disabled={displayChats.length === 0}
-          className={cn(
-            "mari-chrome-control mari-chrome-control--primary",
-            ACTION_BUTTON_LAYOUT,
-            multiSelectMode && "mari-chrome-control--selected",
-          )}
-          title={localize(multiSelectMode ? "Cancel selection" : "Select chats")}
-          aria-label={localize(multiSelectMode ? "Cancel selection" : "Select chats")}
-        >
-          <ActionContent icon={Check} label={localizeUi("ui.librarytoolbar.select")} showIcon={chatActionIcons} />
+          <ActionContent
+            icon={ArrowUpDown}
+            label={localizeUi("ui.librarytoolbar.importExport")}
+            showIcon={chatActionIcons}
+          />
         </button>
       </div>
 
@@ -1889,63 +1947,67 @@ export function ChatSidebar() {
           >
             <TextSearch size="0.875rem" />
           </button>
+          <button
+            type="button"
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              setChatMoreMenu({ x: rect.right, y: rect.bottom + 4, keyboard: event.detail === 0 });
+            }}
+            className={cn(
+              "mari-chrome-control mari-chrome-control--small h-10 w-10 shrink-0 justify-center p-0! md:h-9 md:w-9",
+              multiSelectMode && "mari-chrome-control--selected",
+            )}
+            title={localizeUi("ui.librarytoolbar.moreActions")}
+            aria-label={localizeUi("ui.librarytoolbar.moreActions")}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(chatMoreMenu)}
+          >
+            <MoreHorizontal size="0.875rem" aria-hidden="true" />
+          </button>
+          {chatMoreMenu && (
+            <ContextMenu
+              x={chatMoreMenu.x}
+              y={chatMoreMenu.y}
+              align="end"
+              autoFocus={chatMoreMenu.keyboard}
+              onClose={() => setChatMoreMenu(null)}
+              items={[
+                {
+                  label: localize(multiSelectMode ? "Cancel selection" : "Select chats"),
+                  icon: <Check size="0.75rem" />,
+                  disabled: displayChats.length === 0,
+                  onSelect: () => (multiSelectMode ? exitMultiSelect() : setMultiSelectMode(true)),
+                },
+              ]}
+            />
+          )}
         </div>
 
         {allTags.length > 0 && (
-          <div className="flex max-w-full flex-wrap items-center gap-1">
-            <button
-              onClick={() => setTagsExpanded((prev) => !prev)}
-              className={cn(
-                "flex max-w-full items-center gap-1 rounded-lg px-1.5 py-1 text-[0.625rem] transition-colors",
-                activeTag
-                  ? "mari-chrome-accent-surface mari-accent-animated"
-                  : "mari-chrome-text-muted hover:bg-[var(--marinara-chat-chrome-highlight-bg)] hover:text-[var(--marinara-chat-chrome-button-text-hover)]",
-              )}
-              title={localize(tagsExpanded ? "Collapse tags" : "Expand tags")}
-            >
-              <Tag size="0.6875rem" className="shrink-0" />
-              <span className="max-w-full truncate">
-                {activeTag
-                  ? localizeUi("ui.layout.chatsidebar.tagValue1", { value1: activeTag })
-                  : localizeUi("ui.layout.chatsidebar.tagsValue1", { value1: allTags.length })}
-              </span>
-              {tagsExpanded ? (
-                <ChevronUp size="0.625rem" className="shrink-0" />
-              ) : (
-                <ChevronDown size="0.625rem" className="shrink-0" />
-              )}
-            </button>
-            {activeTag && (
-              <button
-                onClick={() => setActiveTag(null)}
-                className="mari-chrome-control mari-chrome-control--compact mari-chrome-control--danger"
-              >
-                {localize("Clear")}
-              </button>
-            )}
-            {(tagsExpanded ? allTags : allTags.slice(0, 4)).map((tag) => (
-              <button
-                key={tag}
-                onClick={() => setActiveTag((prev) => (prev === tag ? null : tag))}
-                className={cn(
-                  "max-w-full truncate rounded-lg px-2 py-1 text-[0.625rem] font-medium transition-all",
-                  activeTag === tag
-                    ? "mari-chrome-accent-surface mari-accent-animated"
-                    : "mari-chrome-muted-badge hover:bg-[var(--marinara-chat-chrome-highlight-bg)] hover:text-[var(--marinara-chat-chrome-button-text-hover)]",
-                )}
-                title={tag}
-              >
-                {tag}
-              </button>
-            ))}
-            {!tagsExpanded && allTags.length > 4 && (
-              <button
-                onClick={() => setTagsExpanded(true)}
-                className="mari-chrome-control mari-chrome-control--compact"
-              >
-                +{allTags.length - 4} {localizeUi("ui.layout.chatsidebar.more")}
-              </button>
-            )}
+          <div className="space-y-1">
+            <div className="flex max-w-full flex-wrap items-center gap-1">
+              <TagFilterPicker
+                tags={allTags}
+                includedTags={includedTags}
+                excludedTags={excludedTags}
+                matchMode={tagMode}
+                onChange={(next) => {
+                  setIncludedTags(next.includedTags);
+                  setExcludedTags(next.excludedTags);
+                }}
+                onMatchModeChange={setTagMode}
+                triggerData={{ "data-chat-tag-filter-trigger": "" }}
+              />
+            </div>
+            <TagFilterActiveChips
+              includedTags={includedTags}
+              excludedTags={excludedTags}
+              matchMode={tagMode}
+              onChange={(next) => {
+                setIncludedTags(next.includedTags);
+                setExcludedTags(next.excludedTags);
+              }}
+            />
           </div>
         )}
       </div>
@@ -2009,7 +2071,7 @@ export function ChatSidebar() {
             </div>
             <p className="mari-chrome-text-muted text-xs">
               {t(
-                `navigation.chatSidebar.empty.${searchQuery.trim() || activeTag ? "filtered" : "initial"}.${activeTab}`,
+                `navigation.chatSidebar.empty.${searchQuery.trim() || hasTagFilter ? "filtered" : "initial"}.${activeTab}`,
               )}
             </p>
             <button
@@ -2084,6 +2146,14 @@ export function ChatSidebar() {
       {multiSelectMode && (
         <SelectionActionBar
           selectedCount={selectedChatIds.size}
+          allSelected={modeChats.length > 0 && modeChats.every((chat) => selectedChatIds.has(chat.id))}
+          onToggleSelectAll={() => {
+            if (modeChats.length > 0 && modeChats.every((chat) => selectedChatIds.has(chat.id))) {
+              setSelectedChatIds(new Set());
+            } else {
+              setSelectedChatIds(new Set(modeChats.map((chat) => chat.id)));
+            }
+          }}
           extraAction={
             <button
               type="button"
@@ -2098,11 +2168,52 @@ export function ChatSidebar() {
           }
           onExport={() => void handleBatchExport()}
           onDelete={handleBatchDelete}
+          onDone={exitMultiSelect}
           deleteTone="accent"
           exporting={bulkExportChats.isPending}
           className="static mx-0"
         />
       )}
+
+      <ImportExportModal
+        open={chatImportExportOpen}
+        onClose={() => setChatImportExportOpen(false)}
+        title={localizeUi("ui.modals.importExport.chatsTitle")}
+        importDescription={localizeUi("ui.modals.importExport.chatsImportDescription")}
+        exportDescription={localizeUi("ui.modals.importExport.chatsExportDescription")}
+        items={modeChats.map((chat) => {
+          const displayName = getChatDisplayName(chat) || localizeUi("ui.chat.swipepicker.untitled");
+          return {
+            id: chat.id,
+            name: displayName,
+            subtitle: chat.name && chat.name !== displayName ? chat.name : undefined,
+          };
+        })}
+        folders={modeFolders.map((folder, index): LibraryFolder => ({
+          id: folder.id,
+          scope: "presets",
+          name: folder.name,
+          parentId: folder.parentId ?? null,
+          sortOrder: folder.sortOrder ?? index,
+          collapsed: Boolean(folder.collapsed),
+          paused: false,
+          itemIds: modeChats.filter((chat) => chat.folderId === folder.id).map((chat) => chat.id),
+          createdAt: folder.createdAt ?? 0,
+          updatedAt: folder.updatedAt ?? 0,
+        }))}
+        onImport={() => setChatImportModalOpen(true)}
+        onExport={(ids) => void handleBatchExport(ids)}
+        exporting={bulkExportChats.isPending}
+      />
+      <ImportFileModal
+        open={chatImportModalOpen}
+        onClose={() => setChatImportModalOpen(false)}
+        title={localizeUi("ui.modals.importExport.chatsTitle")}
+        prompt={localizeUi("ui.modals.import.dropChatFiles")}
+        accept=".jsonl,.zip,application/zip"
+        badges={[{ label: localizeUi("ui.modals.import.jsonl") }, { label: localizeUi("ui.modals.import.zip") }]}
+        onImportFiles={importChatFiles}
+      />
 
       <PersonalExtensionContributionSlot
         surface="chats"

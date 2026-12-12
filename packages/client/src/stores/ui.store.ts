@@ -5,6 +5,12 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { generateClientId } from "../lib/utils";
 import {
+  DEFAULT_MESSAGE_ACTION_PINS,
+  normalizeMessageActionPins,
+  type MessageActionMode,
+  type MessageActionPins,
+} from "../lib/message-action-pins";
+import {
   activeSeasonalMariPack,
   getMariAppearancePack,
   mariSeasonKey,
@@ -36,6 +42,11 @@ import { deferEditorLeave } from "../lib/editor-leave";
 import { OMNIBAR_ASIDE_DELAY_MS } from "../lib/omnibar-aside-text";
 import { stageLegacyFeatureModels } from "../lib/legacy-feature-models";
 import { markOmnibarOpenStart } from "../lib/omnibar-open-timing";
+import {
+  MARI_COMPANION_WIDTH_DEFAULT_REM,
+  MARI_COMPANION_WIDTH_MAX_REM,
+  MARI_COMPANION_WIDTH_MIN_REM,
+} from "../lib/mari-companion-layout";
 import { readUIPersistence, UI_PERSISTENCE, UI_PERSISTENCE_HOST_COPY } from "../lib/ui-persistence";
 import { addApprovedRemoteImageUrl, normalizeApprovedRemoteImageUrls } from "../lib/remote-images";
 import { normalizeChatWidgetFont } from "../lib/font-family";
@@ -191,6 +202,8 @@ export function normalizeRoleplayChatPosition(value: unknown): RoleplayChatPosit
 export function normalizeRoleplayChatWidthPercent(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? Math.max(40, Math.min(100, Math.round(value))) : null;
 }
+/** Conversation's bubble and message box widths share Roleplay's 40–100% range; null keeps the default width. */
+export const normalizeConversationWidthPercent = normalizeRoleplayChatWidthPercent;
 export type GameDialogueDisplayMode = "classic" | "stacked";
 /** How much of the chat list shows each chat's background as a row banner. */
 export type ChatListBackgroundMode = "hover" | "always" | "off";
@@ -215,10 +228,8 @@ export function normalizeOmnibarWindowHeightRem(value: unknown): number | null {
     : null;
 }
 
-/** Companion panel width. The minimum lets her dock at 1440px with both sidebars open; her tabs still fit. */
-export const MARI_COMPANION_WIDTH_MIN_REM = 20;
-export const MARI_COMPANION_WIDTH_DEFAULT_REM = 24;
-export const MARI_COMPANION_WIDTH_MAX_REM = 32;
+// The companion's width bounds live with its layout (lib/mari-companion-layout), which a Node regression imports.
+export { MARI_COMPANION_WIDTH_MIN_REM, MARI_COMPANION_WIDTH_DEFAULT_REM, MARI_COMPANION_WIDTH_MAX_REM };
 
 export function normalizeMariCompanionWidthRem(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value)
@@ -521,6 +532,24 @@ function normalizePanelText(value: unknown) {
   return typeof value === "string" ? value : "";
 }
 
+export type SwitcherPaneMemory = { pane: string; drilled: boolean };
+
+/** Starred order keys hold a newline between account and model, which the panel-array trim would keep anyway. */
+function normalizeStarredModelOrder(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((item): item is string => typeof item === "string" && item.includes("\n")))];
+}
+
+function normalizeSwitcherPanes(value: unknown): Record<string, SwitcherPaneMemory> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).flatMap(([place, memory]) => {
+      const { pane, drilled } = (memory ?? {}) as Partial<SwitcherPaneMemory>;
+      return typeof pane === "string" && pane ? [[place, { pane, drilled: drilled !== false }]] : [];
+    }),
+  );
+}
+
 function normalizePanelStringArray(value: unknown) {
   if (!Array.isArray(value)) return [];
   return Array.from(
@@ -759,12 +788,21 @@ export interface UIState {
   settingsSyncReady: boolean;
   showHomeBrowserAddressBar: boolean;
   compactAppHeader: boolean;
+  /** Desktop: the top bar spans the whole window above the sidebar and docked windows, which start below it. */
+  fullWidthTopBar: boolean;
+  /** Phones: the Chat Settings button sits in the top bar instead of floating over the chat. */
+  chatSettingsInTopBar: boolean;
+  /** Phones, Roleplay: the World State icons sit in the top bar instead of the strip over the chat. */
+  worldStateInTopBar: boolean;
   /** All installed apps start pinned; only explicit hides need to be saved. */
   hiddenHomeTabIds: string[];
   homeTabOrder: string[];
   setHomeTabOrder: (ids: string[]) => void;
   toggleHomeTabPin: (id: string) => void;
   setCompactAppHeader: (compact: boolean) => void;
+  setFullWidthTopBar: (fullWidth: boolean) => void;
+  setChatSettingsInTopBar: (inTopBar: boolean) => void;
+  setWorldStateInTopBar: (inTopBar: boolean) => void;
   sidebarOpen: boolean;
   /** Transient: a fight on a board hides the chat list while its screen is up. `sidebarOpen` stays the
    *  player's own choice; what is drawn is `selectSidebarShown`. Opening or closing the list clears it. */
@@ -790,6 +828,7 @@ export interface UIState {
   trackerPanelCollapsedSections: TrackerPanelCollapsedSections;
   trackerPanelSectionOrder: TrackerPanelSectionOrder;
   settingsTab: string;
+  settingsShowAll: boolean;
   /** A page of the Connections panel ("device:local-model", ...) that a button elsewhere asked to open. Not saved. */
   connectionsPanelPage: string | null;
   /** Transient control id that the Settings panel should reveal and focus. */
@@ -863,6 +902,11 @@ export interface UIState {
    */
   connectionEditorFloat: ConnectionEditorFloat;
   /**
+   * The section editors on EditorShell (#10447): full page, or one floating window over the chat on a computer, for
+   * every one of them. Remembered with its place. This device only.
+   */
+  editorFloat: EditorFloat;
+  /**
    * Floating windows docked at a side right now, by id (Prof. Mari is "mari"), so the app shell makes room
    * (#9818, #10004). Each window publishes its own dock while it shows docked. Not persisted.
    */
@@ -893,9 +937,9 @@ export interface UIState {
   floatInUse: FloatPanelId | null;
   /**
    * Transient: the floating panels' stacking order, the last in front (#10024). A window comes to the front when it
-   * opens, is pressed or takes focus (setFloatInUse).
+   * opens, is pressed or takes focus (setFloatInUse). The floating section editor's window takes part too (#10447).
    */
-  floatStack: FloatPanelId[];
+  floatStack: FloatStackId[];
   /** Desktop: Prof. Mari docks as a companion panel beside an open editor (header toggle). */
   mariCompanionDocked: boolean;
   /** Companion panel width in rem. */
@@ -1054,6 +1098,8 @@ export interface UIState {
   characterPanelIncludedTags: string[];
   /** Excluded tag filters for the compact Characters panel */
   characterPanelExcludedTags: string[];
+  /** Tag match mode ("all" = AND, "any" = OR) for the compact Characters panel */
+  characterPanelTagMode: "all" | "any";
   /** Whether the compact Characters panel tag filter shelf is expanded */
   characterPanelTagsExpanded: boolean;
   /** Favorite filter for the compact Characters panel */
@@ -1072,8 +1118,14 @@ export interface UIState {
   lorebookPanelSearch: string;
   /** Sort order for the compact Lorebooks panel */
   lorebookPanelSort: LorebookPanelSort;
-  /** Selected tag filter for the compact Lorebooks panel */
+  /** Selected tag filter for the compact Lorebooks panel (legacy single tag) */
   lorebookPanelActiveTag: string | null;
+  /** Included tag filters for the compact Lorebooks panel */
+  lorebookPanelIncludedTags: string[];
+  /** Excluded tag filters for the compact Lorebooks panel */
+  lorebookPanelExcludedTags: string[];
+  /** Tag match mode ("all" = AND, "any" = OR) for the compact Lorebooks panel */
+  lorebookPanelTagMode: "all" | "any";
   /** Whether the compact Lorebooks panel tag/category shelf is expanded */
   lorebookPanelTagsExpanded: boolean;
   /** Sort order for imported characters in the Browser panel */
@@ -1114,6 +1166,8 @@ export interface UIState {
   debugMode: boolean;
   /** When true, warn when an agent uses the configured default connection. */
   showPaidAgentConnectionWarning: boolean;
+  /** When true, a chat's own model pick says so in a toast with Undo and Make it my Main model (#10474). */
+  showChatModelPickNotice: boolean;
   /** Typewriter speed: 1 (very slow) to 100 (instant). Controls how fast streaming tokens appear. */
   streamingSpeed: number;
   /** When true, Game mode narration segments are revealed in full as soon as they become active. */
@@ -1147,6 +1201,8 @@ export interface UIState {
   queueImageGenerationRequests: boolean;
   /** When true, generated image prompts are shown for review before supported provider calls are sent. */
   reviewImagePromptsBeforeSend: boolean;
+  /** When true, the composer's Generate a picture form has the chat's Prompt Model write the image prompt. */
+  composerPictureWritesPrompt: boolean;
   saveGeneratedImagesAsWebp: boolean;
   generatedImageWebpQuality: number;
   autoSaveGeneratedImagesToGalleries: boolean;
@@ -1168,6 +1224,10 @@ export interface UIState {
   alwaysDisplayConversationSwipeMenu: boolean;
   alwaysDisplayRoleplaySwipeMenu: boolean;
   conversationAvatarShape: ConversationAvatarShape;
+  /** Widest a Conversation bubble may get on wide screens, as a % of the chat area. Null keeps the 32rem cap. */
+  conversationBubbleWidthPercent: number | null;
+  /** Width of Conversation's message box on wide screens, as a % of the chat area. Null keeps the full width. */
+  conversationMessageBoxWidthPercent: number | null;
   showTimestamps: boolean;
   showModelName: boolean;
   showTokenUsage: boolean;
@@ -1337,6 +1397,7 @@ export interface UIState {
   conversationMobileNotifications: boolean;
   generationBrowserNotifications: boolean;
   generationMobileNotifications: boolean;
+  notificationsWhenFocused: boolean;
 
   // ── Custom Conversation Prompt ──
   /** User's custom default system prompt for new conversations (null = built-in default). */
@@ -1388,6 +1449,12 @@ export interface UIState {
   connectionsCollapsed: string[];
   /** Account models picked in the model chooser on this device, newest first, for its Recent list. */
   recentModelPicks: RecentModelPick[];
+  /** The Quick Switcher's Starred order across accounts (`starOrderKey`s, #10468); synced, so every device agrees. */
+  starredModelOrder: string[];
+  /** Message actions shown on the bar per chat mode, in order; the rest sit under More. Synced. */
+  messageActionPins: MessageActionPins;
+  /** The pane each model picker last showed on this device, by place (#10468): Starred, an account or a folder. */
+  switcherPanes: Record<string, SwitcherPaneMemory>;
   /** Model rows show what a model costs ("Included", "2x", "Free"). */
   showCostBadges: boolean;
   /** The Connections list and quick picker group Models by Connection or by the user's folders. */
@@ -1444,7 +1511,7 @@ export interface UIState {
    * Transient (Q2): the omnibar's settings view is open; `controlId` names the setting to scroll
    * to and focus. Main Settings, search rows and Mari's links open it through `openOmnibarSettings`.
    */
-  omnibarSettings: { controlId: string | null } | null;
+  omnibarSettings: { controlId: string | null; returnToSettings: boolean } | null;
   /** Transient: Mari's pane in the omnibar is open and showing her, so her result counts as seen (P3). */
   mariPaneVisible: boolean;
 
@@ -1478,6 +1545,7 @@ export interface UIState {
   closeRightPanel: () => void;
   toggleRightPanel: (panel: Panel) => void;
   setSettingsTab: (tab: string) => void;
+  setSettingsShowAll: (showAll: boolean) => void;
   setActiveEditorField: (field: { id: string; label: string } | null) => void;
   setMariFieldDraft: (draft: UIState["mariFieldDraft"]) => void;
   revealMariField: (entityId: string, path: string, options?: { scroll?: boolean }) => void;
@@ -1527,12 +1595,21 @@ export interface UIState {
   setMariFloatDockWidth: (width: number | null) => void;
   setConnectionEditorFloatPlace: (rect: FloatRect | null, zone: SnapZone | null) => void;
   setConnectionEditorFloatDockWidth: (width: number | null) => void;
+  setEditorPresentation: (presentation: EditorPresentation) => void;
+  setEditorFloatPlace: (rect: FloatRect | null, zone: SnapZone | null) => void;
+  setEditorFloatDockWidth: (width: number | null) => void;
   /** Publishes (or clears, with null) where window `id` is docked, for AppShell to make room (#10004). */
   setFloatDock: (id: string, dock: FloatDock | null) => void;
   setTopbarNeed: (width: number) => void;
   /** "float" lifts a panel out of the sidebar into its window, free (not docked at a side). */
   setPanelPresentation: (id: FloatPanelId, presentation: PanelPresentation) => void;
   setPanelFloatOpen: (id: FloatPanelId, open: boolean) => void;
+  /**
+   * Home (#10447): every free-floating panel window closes; docked ones (left, right, full) stay, like the sidebar. A
+   * library stepped aside for an editor goes back to being its own window. `aside`, the library that was in the sidebar
+   * for an editor Home closed, comes back where it was, open: Home keeps the sidebar, and it was part of it.
+   */
+  closeFloatingPanels: (aside?: FloatPanelId | null) => void;
   setPanelFloatPlace: (id: FloatPanelId, rect: FloatRect | null, zone: SnapZone | null) => void;
   setPanelFloatDockWidth: (id: FloatPanelId, width: number | null) => void;
   /**
@@ -1557,6 +1634,8 @@ export interface UIState {
   setSettingsFloatOpen: (open: boolean) => void;
   /** Window `id` was (or stopped being) the last part of the app pressed or focused; in use, it comes to the front. */
   setFloatInUse: (id: FloatPanelId, inUse: boolean) => void;
+  /** The floating section editor was opened or pressed: its window comes in front of the panels' windows (#10447). */
+  raiseEditorFloat: () => void;
   /**
    * One panel per snap zone (#10024): any other open floating panel in `zone` leaves it for its free place. Prof. Mari
    * is not a panel here, so she keeps her dock beside them.
@@ -1584,6 +1663,7 @@ export interface UIState {
   setCharacterPanelSearch: (search: string) => void;
   setCharacterPanelIncludedTags: (tags: string[]) => void;
   setCharacterPanelExcludedTags: (tags: string[]) => void;
+  setCharacterPanelTagMode: (mode: "all" | "any") => void;
   setCharacterPanelTagsExpanded: (expanded: boolean) => void;
   setCharacterPanelFavoriteFilter: (filter: CharacterPanelFavoriteFilter) => void;
   setCharacterPanelScrollTop: (scrollTop: number) => void;
@@ -1594,6 +1674,9 @@ export interface UIState {
   setLorebookPanelSearch: (search: string) => void;
   setLorebookPanelSort: (sort: LorebookPanelSort) => void;
   setLorebookPanelActiveTag: (tag: string | null) => void;
+  setLorebookPanelIncludedTags: (tags: string[]) => void;
+  setLorebookPanelExcludedTags: (tags: string[]) => void;
+  setLorebookPanelTagMode: (mode: "all" | "any") => void;
   setLorebookPanelTagsExpanded: (expanded: boolean) => void;
   setBotBrowserPanelSort: (sort: ResourcePanelSort) => void;
   setPresetPanelSort: (sort: LibrarySort) => void;
@@ -1662,6 +1745,11 @@ export interface UIState {
   hasAnyDetailOpen: () => boolean;
   /** Close all detail editors at once */
   closeAllDetails: () => void;
+  /**
+   * Shows the chat on opening one: closes the main surface as closeAllDetails does, except a section editor floating
+   * over the chat (#10447), which stays and forgets where it would go back to, so closing it shows the new chat.
+   */
+  revealChat: () => void;
   /** Close the surface in front, returning to the one opened before it (what Back does) */
   closeTopMainSurface: () => void;
   /** Update the editor dirty flag (called by detail editors when their dirty state changes) */
@@ -1686,6 +1774,7 @@ export interface UIState {
   setEnableStreaming: (v: boolean) => void;
   setDebugMode: (v: boolean) => void;
   setShowPaidAgentConnectionWarning: (v: boolean) => void;
+  setShowChatModelPickNotice: (v: boolean) => void;
   setStreamingSpeed: (v: number) => void;
   setGameInstantTextReveal: (v: boolean) => void;
   setGameMiddleMouseNav: (v: boolean) => void;
@@ -1696,6 +1785,7 @@ export interface UIState {
   setGameAutoPlayDelay: (v: number) => void;
   setQueueImageGenerationRequests: (v: boolean) => void;
   setReviewImagePromptsBeforeSend: (v: boolean) => void;
+  setComposerPictureWritesPrompt: (v: boolean) => void;
   setSaveGeneratedImagesAsWebp: (v: boolean) => void;
   setGeneratedImageWebpQuality: (v: number) => void;
   setAutoSaveGeneratedImagesToGalleries: (v: boolean) => void;
@@ -1711,6 +1801,8 @@ export interface UIState {
   setAlwaysDisplayConversationSwipeMenu: (v: boolean) => void;
   setAlwaysDisplayRoleplaySwipeMenu: (v: boolean) => void;
   setConversationAvatarShape: (v: ConversationAvatarShape) => void;
+  setConversationBubbleWidthPercent: (v: number | null) => void;
+  setConversationMessageBoxWidthPercent: (v: number | null) => void;
   setShowTimestamps: (v: boolean) => void;
   setShowModelName: (v: boolean) => void;
   setShowTokenUsage: (v: boolean) => void;
@@ -1796,7 +1888,7 @@ export interface UIState {
   setCenterCompact: (v: boolean) => void;
   requestChatModeShortcut: (mode: ChatModeShortcut) => void;
   setOmnibarOpen: (open: boolean) => void;
-  openOmnibarSettings: (controlId?: string | null) => void;
+  openOmnibarSettings: (controlId?: string | null, returnToSettings?: boolean) => void;
   closeOmnibarSettings: () => void;
   setMariPaneVisible: (visible: boolean) => void;
   setVisualTheme: (v: VisualTheme) => void;
@@ -1812,6 +1904,7 @@ export interface UIState {
   setConversationMobileNotifications: (v: boolean) => void;
   setGenerationBrowserNotifications: (v: boolean) => void;
   setGenerationMobileNotifications: (v: boolean) => void;
+  setNotificationsWhenFocused: (v: boolean) => void;
   setCustomConversationPrompt: (v: string | null) => void;
   setScheduleGenerationPreferences: (v: string) => void;
   setConversationTimeZone: (v: string) => void;
@@ -1846,6 +1939,9 @@ export interface UIState {
   dismissConnectionsUpgradeNote: () => void;
   toggleConnectionCollapsed: (id: string) => void;
   rememberModelPick: (pick: RecentModelPick) => void;
+  setStarredModelOrder: (keys: string[]) => void;
+  setMessageActionPins: (mode: MessageActionMode, ids: string[]) => void;
+  rememberSwitcherPane: (place: string, memory: SwitcherPaneMemory) => void;
   setShowCostBadges: (v: boolean) => void;
   setConnectionsGroupBy: (v: "connection" | "folder") => void;
   dismissChatSettingsMoveTip: () => void;
@@ -1937,6 +2033,34 @@ type MainSurfaceFields = Pick<UIState, MainSurfaceKey | "cardLibraryKind">;
 
 function mainSurfaceKind(state: MainSurfaceFields): MainSurfaceKey | null {
   return MAIN_SURFACE_KEYS.find((key) => !!state[key]) ?? null;
+}
+
+/**
+ * The editors that can float over the chat: the section editors on EditorShell (#10447), and the Agent editor and the
+ * feature agents' pages on their own header (#10454).
+ */
+const FLOATABLE_EDITOR_KEYS: readonly MainSurfaceKey[] = [
+  "regexDetailId",
+  "personaDetailId",
+  "toolDetailId",
+  "presetDetailId",
+  "characterDetailId",
+  "lorebookDetailId",
+  "agentDetailId",
+];
+
+/** The surface in front is an editor that can float (#10447). */
+export function isFloatableEditorOpen(state: MainSurfaceFields): boolean {
+  const kind = mainSurfaceKind(state);
+  return kind !== null && FLOATABLE_EDITOR_KEYS.includes(kind);
+}
+
+/**
+ * A section editor floats over the chat (#10447): one is in front and floating is on, outside the phone layout
+ * (`overlayShell`), where the editors stay a sheet.
+ */
+export function isEditorFloating(state: MainSurfaceFields & Pick<UIState, "editorFloat">, overlayShell: boolean) {
+  return !overlayShell && state.editorFloat.presentation === "float" && isFloatableEditorOpen(state);
 }
 
 /** Identifies the open surface; the two card libraries are distinct surfaces. */
@@ -2065,6 +2189,9 @@ export function pickSyncedSettings(state: UIState) {
     libraryManualOrders: state.libraryManualOrders,
     showHomeBrowserAddressBar: state.showHomeBrowserAddressBar,
     compactAppHeader: state.compactAppHeader,
+    fullWidthTopBar: state.fullWidthTopBar,
+    chatSettingsInTopBar: state.chatSettingsInTopBar,
+    worldStateInTopBar: state.worldStateInTopBar,
     hiddenHomeTabIds: state.hiddenHomeTabIds,
     homeTabOrder: state.homeTabOrder,
     sidebarOpen: state.sidebarOpen,
@@ -2109,6 +2236,7 @@ export function pickSyncedSettings(state: UIState) {
     enableStreaming: state.enableStreaming,
     streamingSpeed: state.streamingSpeed,
     showPaidAgentConnectionWarning: state.showPaidAgentConnectionWarning,
+    showChatModelPickNotice: state.showChatModelPickNotice,
     gameInstantTextReveal: state.gameInstantTextReveal,
     gameMiddleMouseNav: state.gameMiddleMouseNav,
     gameDialogueDisplayMode: state.gameDialogueDisplayMode,
@@ -2118,6 +2246,7 @@ export function pickSyncedSettings(state: UIState) {
     gameAutoPlayDelay: state.gameAutoPlayDelay,
     queueImageGenerationRequests: state.queueImageGenerationRequests,
     reviewImagePromptsBeforeSend: state.reviewImagePromptsBeforeSend,
+    composerPictureWritesPrompt: state.composerPictureWritesPrompt,
     saveGeneratedImagesAsWebp: state.saveGeneratedImagesAsWebp,
     generatedImageWebpQuality: state.generatedImageWebpQuality,
     autoSaveGeneratedImagesToGalleries: state.autoSaveGeneratedImagesToGalleries,
@@ -2139,6 +2268,8 @@ export function pickSyncedSettings(state: UIState) {
     alwaysDisplayConversationSwipeMenu: state.alwaysDisplayConversationSwipeMenu,
     alwaysDisplayRoleplaySwipeMenu: state.alwaysDisplayRoleplaySwipeMenu,
     conversationAvatarShape: state.conversationAvatarShape,
+    conversationBubbleWidthPercent: normalizeConversationWidthPercent(state.conversationBubbleWidthPercent),
+    conversationMessageBoxWidthPercent: normalizeConversationWidthPercent(state.conversationMessageBoxWidthPercent),
     showTimestamps: state.showTimestamps,
     showModelName: state.showModelName,
     showTokenUsage: state.showTokenUsage,
@@ -2235,6 +2366,8 @@ export function pickSyncedSettings(state: UIState) {
     linkApiBannerDismissed: state.linkApiBannerDismissed,
     connectionsUpgradeNoteDismissed: state.connectionsUpgradeNoteDismissed,
     connectionsCollapsed: state.connectionsCollapsed,
+    starredModelOrder: state.starredModelOrder,
+    messageActionPins: state.messageActionPins,
     showCostBadges: state.showCostBadges,
     connectionsGroupBy: state.connectionsGroupBy,
     connectionsPanelTab: state.connectionsPanelTab,
@@ -2256,6 +2389,7 @@ export function pickSyncedSettings(state: UIState) {
     conversationMobileNotifications: state.conversationMobileNotifications,
     generationBrowserNotifications: state.generationBrowserNotifications,
     generationMobileNotifications: state.generationMobileNotifications,
+    notificationsWhenFocused: state.notificationsWhenFocused,
     customConversationPrompt: state.customConversationPrompt,
     scheduleGenerationPreferences: state.scheduleGenerationPreferences,
     conversationTimeZone: state.conversationTimeZone,
@@ -2288,6 +2422,9 @@ export const FLOAT_PANEL_IDS = [
   "chats",
 ] as const satisfies readonly (Panel | "chats")[];
 export type FloatPanelId = (typeof FLOAT_PANEL_IDS)[number];
+/** The section editors' one floating window, in the panels' stacking order (#10447). */
+export const EDITOR_FLOAT_ID = "section-editor";
+export type FloatStackId = FloatPanelId | typeof EDITOR_FLOAT_ID;
 
 /** The connection editor's floating place (#10124): a snap float's place, saved on this device. */
 export interface ConnectionEditorFloat {
@@ -2310,6 +2447,23 @@ export function normalizeConnectionEditorFloat(value: unknown): ConnectionEditor
         ? Math.round(saved.dockWidth)
         : null,
   };
+}
+
+/** A section editor shows as a full page in the main pane or floats over the chat (#10447). */
+export type EditorPresentation = "page" | "float";
+
+/** The section editors' presentation and their one floating window's place (#10447). */
+export interface EditorFloat extends ConnectionEditorFloat {
+  presentation: EditorPresentation;
+}
+
+const NO_EDITOR_FLOAT: EditorFloat = { presentation: "page", ...NO_CONNECTION_EDITOR_FLOAT };
+
+/** As stored, or a full page with no place: anything malformed opens the way a first editor does. */
+export function normalizeEditorFloat(value: unknown): EditorFloat {
+  const place = normalizeConnectionEditorFloat(value);
+  const presentation = (value as { presentation?: unknown } | null | undefined)?.presentation;
+  return { presentation: presentation === "float" ? "float" : "page", ...place };
 }
 
 export function isFloatPanel(panel: unknown): panel is FloatPanelId {
@@ -2432,6 +2586,12 @@ export function selectFloatZIndex(
   if (zone === "left" || zone === "right") return base - FLOAT_PANEL_IDS.length - 1;
   const index = state.floatStack.indexOf(id);
   return index < 0 ? base - FLOAT_PANEL_IDS.length : base - (state.floatStack.length - 1 - index);
+}
+
+/** The floating section editor's z-index: in the panels' stack like a free panel window, last pressed in front. */
+export function selectEditorFloatZIndex(state: Pick<UIState, "floatStack">, base: number): number {
+  const index = state.floatStack.indexOf(EDITOR_FLOAT_ID);
+  return index < 0 ? base : base - (state.floatStack.length - 1 - index);
 }
 
 export function selectFloatInFront(state: Pick<UIState, "floatInUse" | "panelFloatOpen">): FloatPanelId | null {
@@ -2611,6 +2771,9 @@ export function pickPersistedUIState(current: UIState) {
     connectionTestFailures: state.connectionTestFailures,
     showHomeBrowserAddressBar: state.showHomeBrowserAddressBar,
     compactAppHeader: state.compactAppHeader,
+    fullWidthTopBar: state.fullWidthTopBar,
+    chatSettingsInTopBar: state.chatSettingsInTopBar,
+    worldStateInTopBar: state.worldStateInTopBar,
     hiddenHomeTabIds: state.hiddenHomeTabIds,
     homeTabOrder: state.homeTabOrder,
     sidebarOpen: state.sidebarOpen,
@@ -2623,6 +2786,7 @@ export function pickPersistedUIState(current: UIState) {
     rightPanel: state.rightPanel,
     sidebarSide: state.sidebarSide,
     settingsTab: state.settingsTab,
+    settingsShowAll: state.settingsShowAll,
     characterDetailId: state.characterDetailId,
     lorebookDetailId: state.lorebookDetailId,
     presetDetailId: state.presetDetailId,
@@ -2656,6 +2820,9 @@ export function pickPersistedUIState(current: UIState) {
     lorebookPanelSearch: state.lorebookPanelSearch,
     lorebookPanelSort: state.lorebookPanelSort,
     lorebookPanelActiveTag: state.lorebookPanelActiveTag,
+    lorebookPanelIncludedTags: state.lorebookPanelIncludedTags,
+    lorebookPanelExcludedTags: state.lorebookPanelExcludedTags,
+    lorebookPanelTagMode: state.lorebookPanelTagMode,
     lorebookPanelTagsExpanded: state.lorebookPanelTagsExpanded,
     botBrowserPanelSort: state.botBrowserPanelSort,
     presetPanelSort: state.presetPanelSort,
@@ -2695,6 +2862,7 @@ export function pickPersistedUIState(current: UIState) {
     mariFloatZone: state.mariFloatZone,
     mariFloatDockWidth: state.mariFloatDockWidth,
     connectionEditorFloat: state.connectionEditorFloat,
+    editorFloat: state.editorFloat,
     panelFloats: state.panelFloats,
     mariCompanionDocked: state.mariCompanionDocked,
     mariCompanionWidthRem: state.mariCompanionWidthRem,
@@ -2725,6 +2893,7 @@ export function pickPersistedUIState(current: UIState) {
     enableStreaming: state.enableStreaming,
     debugMode: state.debugMode,
     showPaidAgentConnectionWarning: state.showPaidAgentConnectionWarning,
+    showChatModelPickNotice: state.showChatModelPickNotice,
     streamingSpeed: state.streamingSpeed,
     gameInstantTextReveal: state.gameInstantTextReveal,
     gameMiddleMouseNav: state.gameMiddleMouseNav,
@@ -2735,6 +2904,7 @@ export function pickPersistedUIState(current: UIState) {
     gameAutoPlayDelay: state.gameAutoPlayDelay,
     queueImageGenerationRequests: state.queueImageGenerationRequests,
     reviewImagePromptsBeforeSend: state.reviewImagePromptsBeforeSend,
+    composerPictureWritesPrompt: state.composerPictureWritesPrompt,
     saveGeneratedImagesAsWebp: state.saveGeneratedImagesAsWebp,
     generatedImageWebpQuality: state.generatedImageWebpQuality,
     autoSaveGeneratedImagesToGalleries: state.autoSaveGeneratedImagesToGalleries,
@@ -2756,6 +2926,8 @@ export function pickPersistedUIState(current: UIState) {
     alwaysDisplayConversationSwipeMenu: state.alwaysDisplayConversationSwipeMenu,
     alwaysDisplayRoleplaySwipeMenu: state.alwaysDisplayRoleplaySwipeMenu,
     conversationAvatarShape: state.conversationAvatarShape,
+    conversationBubbleWidthPercent: normalizeConversationWidthPercent(state.conversationBubbleWidthPercent),
+    conversationMessageBoxWidthPercent: normalizeConversationWidthPercent(state.conversationMessageBoxWidthPercent),
     showTimestamps: state.showTimestamps,
     showModelName: state.showModelName,
     showTokenUsage: state.showTokenUsage,
@@ -2850,8 +3022,11 @@ export function pickPersistedUIState(current: UIState) {
     linkApiBannerDismissed: state.linkApiBannerDismissed,
     connectionsUpgradeNoteDismissed: state.connectionsUpgradeNoteDismissed,
     connectionsCollapsed: state.connectionsCollapsed,
-    // This device only: pickSyncedSettings leaves it out.
+    starredModelOrder: state.starredModelOrder,
+    messageActionPins: state.messageActionPins,
+    // This device only: pickSyncedSettings leaves them out.
     recentModelPicks: state.recentModelPicks,
+    switcherPanes: state.switcherPanes,
     showCostBadges: state.showCostBadges,
     connectionsGroupBy: state.connectionsGroupBy,
     connectionsPanelTab: state.connectionsPanelTab,
@@ -2876,6 +3051,7 @@ export function pickPersistedUIState(current: UIState) {
     conversationMobileNotifications: state.conversationMobileNotifications,
     generationBrowserNotifications: state.generationBrowserNotifications,
     generationMobileNotifications: state.generationMobileNotifications,
+    notificationsWhenFocused: state.notificationsWhenFocused,
     customConversationPrompt: state.customConversationPrompt,
     scheduleGenerationPreferences: state.scheduleGenerationPreferences,
     conversationTimeZone: state.conversationTimeZone,
@@ -2908,6 +3084,9 @@ export const useUIStore = create<UIState>()(
         settingsSyncReady: false,
         showHomeBrowserAddressBar: true,
         compactAppHeader: false,
+        fullWidthTopBar: false,
+        chatSettingsInTopBar: false,
+        worldStateInTopBar: false,
         hiddenHomeTabIds: [],
         homeTabOrder: [],
         setHomeTabOrder: (ids) => set({ homeTabOrder: normalizePanelStringArray(ids) }),
@@ -2918,6 +3097,9 @@ export const useUIStore = create<UIState>()(
               : normalizePanelStringArray([...state.hiddenHomeTabIds, id]),
           })),
         setCompactAppHeader: (compactAppHeader) => set({ compactAppHeader }),
+        setFullWidthTopBar: (fullWidthTopBar) => set({ fullWidthTopBar }),
+        setChatSettingsInTopBar: (chatSettingsInTopBar) => set({ chatSettingsInTopBar }),
+        setWorldStateInTopBar: (worldStateInTopBar) => set({ worldStateInTopBar }),
         sidebarOpen: true,
         sidebarHiddenForFight: false,
         sidebarWidth: 320,
@@ -2940,6 +3122,7 @@ export const useUIStore = create<UIState>()(
         trackerPanelCollapsedSections: {},
         trackerPanelSectionOrder: [...TRACKER_DATA_PANEL_SECTIONS],
         settingsTab: "general",
+        settingsShowAll: false,
         connectionsPanelPage: null,
         activeEditorField: null,
         connectionTestFailures: {},
@@ -3005,6 +3188,7 @@ export const useUIStore = create<UIState>()(
         mariFloatZone: null,
         mariFloatDockWidth: null,
         connectionEditorFloat: NO_CONNECTION_EDITOR_FLOAT,
+        editorFloat: NO_EDITOR_FLOAT,
         floatDocks: {},
         topbarNeed: 0,
         panelFloats: {},
@@ -3068,6 +3252,7 @@ export const useUIStore = create<UIState>()(
         characterPanelSearch: "",
         characterPanelIncludedTags: [],
         characterPanelExcludedTags: [],
+        characterPanelTagMode: "all" as "all" | "any",
         characterPanelTagsExpanded: false,
         characterPanelFavoriteFilter: "all" as CharacterPanelFavoriteFilter,
         characterPanelScrollTop: 0,
@@ -3078,6 +3263,9 @@ export const useUIStore = create<UIState>()(
         lorebookPanelSearch: "",
         lorebookPanelSort: "name-asc" as LorebookPanelSort,
         lorebookPanelActiveTag: null,
+        lorebookPanelIncludedTags: [],
+        lorebookPanelExcludedTags: [],
+        lorebookPanelTagMode: "all" as "all" | "any",
         lorebookPanelTagsExpanded: false,
         botBrowserPanelSort: "name-asc" as ResourcePanelSort,
         presetPanelSort: "name-asc" as LibrarySort,
@@ -3106,6 +3294,7 @@ export const useUIStore = create<UIState>()(
         enableStreaming: true,
         debugMode: false,
         showPaidAgentConnectionWarning: true,
+        showChatModelPickNotice: true,
         streamingSpeed: 50,
         gameInstantTextReveal: false,
         gameMiddleMouseNav: false,
@@ -3116,6 +3305,7 @@ export const useUIStore = create<UIState>()(
         gameAutoPlayDelay: 3000,
         queueImageGenerationRequests: true,
         reviewImagePromptsBeforeSend: false,
+        composerPictureWritesPrompt: false,
         saveGeneratedImagesAsWebp: false,
         generatedImageWebpQuality: 95,
         autoSaveGeneratedImagesToGalleries: true,
@@ -3137,6 +3327,8 @@ export const useUIStore = create<UIState>()(
         alwaysDisplayConversationSwipeMenu: true,
         alwaysDisplayRoleplaySwipeMenu: true,
         conversationAvatarShape: "circle" as ConversationAvatarShape,
+        conversationBubbleWidthPercent: null,
+        conversationMessageBoxWidthPercent: null,
         showTimestamps: false,
         showModelName: false,
         showTokenUsage: false,
@@ -3231,6 +3423,7 @@ export const useUIStore = create<UIState>()(
         conversationMobileNotifications: false,
         generationBrowserNotifications: false,
         generationMobileNotifications: false,
+        notificationsWhenFocused: false,
         customConversationPrompt: null,
         scheduleGenerationPreferences: "",
         conversationTimeZone: detectConversationTimeZone(),
@@ -3251,6 +3444,9 @@ export const useUIStore = create<UIState>()(
         connectionsUpgradeNoteDismissed: false,
         connectionsCollapsed: [],
         recentModelPicks: [],
+        starredModelOrder: [],
+        messageActionPins: normalizeMessageActionPins(DEFAULT_MESSAGE_ACTION_PINS),
+        switcherPanes: {},
         showCostBadges: true,
         connectionsGroupBy: "connection",
         connectionsPanelTab: "accounts" as ConnectionsPanelTab,
@@ -3422,6 +3618,7 @@ export const useUIStore = create<UIState>()(
           }),
 
         setSettingsTab: (tab) => set({ settingsTab: tab }),
+        setSettingsShowAll: (showAll) => set({ settingsShowAll: showAll }),
         setActiveEditorField: (field) => set({ activeEditorField: field }),
         setMariFieldDraft: (draft) => set({ mariFieldDraft: draft }),
         revealMariField: (entityId, path, options) => set({ mariRevealField: { entityId, path, ...options } }),
@@ -3511,6 +3708,15 @@ export const useUIStore = create<UIState>()(
               dockWidth: typeof width === "number" && Number.isFinite(width) ? Math.round(width) : null,
             },
           })),
+        setEditorPresentation: (presentation) => set((s) => ({ editorFloat: { ...s.editorFloat, presentation } })),
+        setEditorFloatPlace: (rect, zone) => set((s) => ({ editorFloat: { ...s.editorFloat, rect, zone } })),
+        setEditorFloatDockWidth: (width) =>
+          set((s) => ({
+            editorFloat: {
+              ...s.editorFloat,
+              dockWidth: typeof width === "number" && Number.isFinite(width) ? Math.round(width) : null,
+            },
+          })),
         setPanelPresentation: (id, presentation) =>
           set((s) => {
             if (presentation === "float") {
@@ -3539,6 +3745,22 @@ export const useUIStore = create<UIState>()(
           set((s) =>
             selectPanelFloatOpen(s, id) === open ? s : { panelFloatOpen: { ...s.panelFloatOpen, [id]: open } },
           ),
+        closeFloatingPanels: (aside) =>
+          set((s) => {
+            // A docked editor stays through Home, and the library that stepped aside for it stays in the sidebar.
+            const returned = mainSurfaceKey(s) === null ? asideReturned(s) : {};
+            const next = { ...s, ...returned };
+            // Docked windows (left, right, full) are part of the layout, like the sidebar: Home keeps them, and the
+            // library that was in the sidebar for the editor Home closed. Closing it under its flight back left a
+            // window drawn that took no clicks (Ylli).
+            const panelFloatOpen: UIState["panelFloatOpen"] = {};
+            for (const id of FLOAT_PANEL_IDS) {
+              const float = selectPanelFloat(next, id);
+              if (!selectPanelFloatOpen(next, id) || float.presentation !== "float") continue;
+              if (float.zone !== null || id === aside) panelFloatOpen[id] = true;
+            }
+            return { ...returned, panelFloatOpen };
+          }),
         setPanelFloatPlace: (id, rect, zone) => set((s) => patchPanelFloat(s, id, { rect, zone })),
         setPanelFloatDockWidth: (id, width) =>
           set((s) =>
@@ -3591,6 +3813,12 @@ export const useUIStore = create<UIState>()(
               floatStack: front ? s.floatStack : [...s.floatStack.filter((entry) => entry !== id), id],
             };
           }),
+        raiseEditorFloat: () =>
+          set((s) =>
+            s.floatStack.at(-1) === EDITOR_FLOAT_ID
+              ? s
+              : { floatStack: [...s.floatStack.filter((entry) => entry !== EDITOR_FLOAT_ID), EDITOR_FLOAT_ID] },
+          ),
         vacatePanelFloatZone: (keep, zone) =>
           set((s) => {
             let next: Pick<UIState, "panelFloats"> | null = null;
@@ -3660,6 +3888,7 @@ export const useUIStore = create<UIState>()(
         setCharacterPanelSearch: (search) => set({ characterPanelSearch: normalizePanelText(search) }),
         setCharacterPanelIncludedTags: (tags) => set({ characterPanelIncludedTags: normalizePanelStringArray(tags) }),
         setCharacterPanelExcludedTags: (tags) => set({ characterPanelExcludedTags: normalizePanelStringArray(tags) }),
+        setCharacterPanelTagMode: (mode) => set({ characterPanelTagMode: mode === "any" ? "any" : "all" }),
         setCharacterPanelTagsExpanded: (expanded) => set({ characterPanelTagsExpanded: expanded }),
         setCharacterPanelFavoriteFilter: (filter) =>
           set({ characterPanelFavoriteFilter: normalizeCharacterPanelFavoriteFilter(filter) }),
@@ -3672,6 +3901,10 @@ export const useUIStore = create<UIState>()(
         setLorebookPanelSearch: (search) => set({ lorebookPanelSearch: normalizePanelText(search) }),
         setLorebookPanelSort: (sort) => set({ lorebookPanelSort: normalizeLorebookPanelSort(sort) }),
         setLorebookPanelActiveTag: (tag) => set({ lorebookPanelActiveTag: tag ? tag.trim() || null : null }),
+        setLorebookPanelIncludedTags: (tags) =>
+          set({ lorebookPanelIncludedTags: normalizePanelStringArray(tags), lorebookPanelActiveTag: null }),
+        setLorebookPanelExcludedTags: (tags) => set({ lorebookPanelExcludedTags: normalizePanelStringArray(tags) }),
+        setLorebookPanelTagMode: (mode) => set({ lorebookPanelTagMode: mode === "any" ? "any" : "all" }),
         setLorebookPanelTagsExpanded: (expanded) => set({ lorebookPanelTagsExpanded: expanded }),
         setBotBrowserPanelSort: (sort) => set({ botBrowserPanelSort: normalizeBasicPanelSort(sort) }),
         setPresetPanelSort: (sort) => set({ presetPanelSort: normalizeLibrarySort(sort) }),
@@ -3892,6 +4125,21 @@ export const useUIStore = create<UIState>()(
             detailReturnRightPanel: null,
             chatSettingsReturn: null,
           }),
+        revealChat: () => {
+          if (!isEditorFloating(get(), isMobileShellViewport())) return get().closeAllDetails();
+          // Where the editor would go back to goes too: the regex editor's own return (to the character or preset
+          // that opened it) and a full-page library kept beside a card editor, so closing it shows this chat.
+          // A library stepped aside stays aside until the editor that stays closes: with the history gone, its depth
+          // would read as already closed and bring the library back over the chat.
+          set((s) => ({
+            characterLibraryOpen: false,
+            mainSurfaceHistory: [],
+            detailReturnRightPanel: null,
+            chatSettingsReturn: null,
+            regexDetailReturn: null,
+            panelAside: s.panelAside ? { ...s.panelAside, depth: 0 } : null,
+          }));
+        },
         closeTopMainSurface: () => {
           const actions = get();
           const closeTop: Record<MainSurfaceKey, () => void> = {
@@ -3937,11 +4185,14 @@ export const useUIStore = create<UIState>()(
           if (open && !get().omnibarOpen && get().debugMode) markOmnibarOpenStart();
           set(open ? { omnibarOpen: true } : { omnibarOpen: false, omnibarSettings: null, mariFieldDraft: null });
         },
-        openOmnibarSettings: (controlId = null) => {
+        openOmnibarSettings: (controlId = null, returnToSettings = false) => {
           if (!get().omnibarOpen && get().debugMode) markOmnibarOpenStart();
-          set({ omnibarOpen: true, omnibarSettings: { controlId } });
+          set({ omnibarOpen: true, omnibarSettings: { controlId, returnToSettings } });
         },
-        closeOmnibarSettings: () => set({ omnibarSettings: null }),
+        closeOmnibarSettings: () => {
+          if (get().omnibarSettings?.returnToSettings) get().setOmnibarOpen(false);
+          else set({ omnibarSettings: null });
+        },
         setMariPaneVisible: (visible) => set({ mariPaneVisible: visible }),
 
         // Settings actions
@@ -3970,6 +4221,7 @@ export const useUIStore = create<UIState>()(
         setEnableStreaming: (v) => set({ enableStreaming: v }),
         setDebugMode: (v) => set({ debugMode: v }),
         setShowPaidAgentConnectionWarning: (v) => set({ showPaidAgentConnectionWarning: v }),
+        setShowChatModelPickNotice: (v) => set({ showChatModelPickNotice: v }),
         setStreamingSpeed: (v) => set({ streamingSpeed: Math.max(1, Math.min(100, v)) }),
         setGameInstantTextReveal: (v) => set({ gameInstantTextReveal: v }),
         setGameMiddleMouseNav: (v) => set({ gameMiddleMouseNav: v }),
@@ -3980,6 +4232,7 @@ export const useUIStore = create<UIState>()(
         setGameAutoPlayDelay: (v) => set({ gameAutoPlayDelay: Math.max(200, Math.min(10000, Math.round(v))) }),
         setQueueImageGenerationRequests: (v) => set({ queueImageGenerationRequests: v }),
         setReviewImagePromptsBeforeSend: (v) => set({ reviewImagePromptsBeforeSend: v }),
+        setComposerPictureWritesPrompt: (v) => set({ composerPictureWritesPrompt: v }),
         setSaveGeneratedImagesAsWebp: (v) => set({ saveGeneratedImagesAsWebp: v }),
         setGeneratedImageWebpQuality: (v) =>
           set({ generatedImageWebpQuality: Number.isFinite(v) ? Math.max(1, Math.min(100, Math.round(v))) : 95 }),
@@ -4020,6 +4273,10 @@ export const useUIStore = create<UIState>()(
         setAlwaysDisplayConversationSwipeMenu: (v) => set({ alwaysDisplayConversationSwipeMenu: v }),
         setAlwaysDisplayRoleplaySwipeMenu: (v) => set({ alwaysDisplayRoleplaySwipeMenu: v }),
         setConversationAvatarShape: (v) => set({ conversationAvatarShape: normalizeConversationAvatarShape(v) }),
+        setConversationBubbleWidthPercent: (v) =>
+          set({ conversationBubbleWidthPercent: normalizeConversationWidthPercent(v) }),
+        setConversationMessageBoxWidthPercent: (v) =>
+          set({ conversationMessageBoxWidthPercent: normalizeConversationWidthPercent(v) }),
         setShowTimestamps: (v) => set({ showTimestamps: v }),
         setShowModelName: (v) => set({ showModelName: v }),
         setShowTokenUsage: (v) => set({ showTokenUsage: v }),
@@ -4200,6 +4457,9 @@ export const useUIStore = create<UIState>()(
           set({
             sidebarSide: "right" as SidebarSide,
             compactAppHeader: false,
+            fullWidthTopBar: false,
+            chatSettingsInTopBar: false,
+            worldStateInTopBar: false,
             trackerPanelEnabled: true,
             trackerPanelOpen: false,
             trackerPanelOpenByChatId: {},
@@ -4233,6 +4493,7 @@ export const useUIStore = create<UIState>()(
             mariFloatZone: null,
             mariFloatDockWidth: null,
             connectionEditorFloat: NO_CONNECTION_EDITOR_FLOAT,
+            editorFloat: NO_EDITOR_FLOAT,
             panelFloats: {},
             // A library aside would put its window back after the reset (CodeRabbit, #10123).
             panelAside: null,
@@ -4259,6 +4520,8 @@ export const useUIStore = create<UIState>()(
             chatWidgetApplyColors: false,
             conversationMessageStyle: "classic" as ConversationMessageStyle,
             conversationAvatarShape: "circle" as ConversationAvatarShape,
+            conversationBubbleWidthPercent: null,
+            conversationMessageBoxWidthPercent: null,
             chatFontColor: "",
             defaultDialogueColor: "",
             chatChromeTextColor: "",
@@ -4312,6 +4575,7 @@ export const useUIStore = create<UIState>()(
         setConversationMobileNotifications: (v) => set({ conversationMobileNotifications: v }),
         setGenerationBrowserNotifications: (v) => set({ generationBrowserNotifications: v }),
         setGenerationMobileNotifications: (v) => set({ generationMobileNotifications: v }),
+        setNotificationsWhenFocused: (v) => set({ notificationsWhenFocused: v }),
         setCustomConversationPrompt: (v) => set({ customConversationPrompt: v }),
         setScheduleGenerationPreferences: (v) => set({ scheduleGenerationPreferences: v }),
         setConversationTimeZone: (v) => set({ conversationTimeZone: normalizeConversationTimeZone(v) }),
@@ -4393,6 +4657,13 @@ export const useUIStore = create<UIState>()(
           })),
         rememberModelPick: (pick) =>
           set((state) => ({ recentModelPicks: addRecentModelPick(state.recentModelPicks, pick) })),
+        setStarredModelOrder: (keys) => set({ starredModelOrder: normalizeStarredModelOrder(keys) }),
+        setMessageActionPins: (mode, ids) =>
+          set((state) => ({
+            messageActionPins: normalizeMessageActionPins({ ...state.messageActionPins, [mode]: ids }),
+          })),
+        rememberSwitcherPane: (place, memory) =>
+          set((state) => ({ switcherPanes: { ...state.switcherPanes, [place]: memory } })),
         setShowCostBadges: (v) => set({ showCostBadges: v }),
         setConnectionsGroupBy: (v) => set({ connectionsGroupBy: v }),
         setConnectionsPanelTab: (tab) =>
@@ -4927,6 +5198,7 @@ export const useUIStore = create<UIState>()(
         persisted.characterPanelSearch = normalizePanelText(persisted.characterPanelSearch);
         persisted.characterPanelIncludedTags = normalizePanelStringArray(persisted.characterPanelIncludedTags);
         persisted.characterPanelExcludedTags = normalizePanelStringArray(persisted.characterPanelExcludedTags);
+        persisted.characterPanelTagMode = persisted.characterPanelTagMode === "any" ? "any" : "all";
         persisted.characterPanelTagsExpanded = persisted.characterPanelTagsExpanded === true;
         persisted.characterPanelFavoriteFilter = normalizeCharacterPanelFavoriteFilter(
           persisted.characterPanelFavoriteFilter,
@@ -4942,6 +5214,15 @@ export const useUIStore = create<UIState>()(
           typeof persisted.lorebookPanelActiveTag === "string" && persisted.lorebookPanelActiveTag.trim()
             ? persisted.lorebookPanelActiveTag.trim()
             : null;
+        const normalizedLorebookIncluded = normalizePanelStringArray(persisted.lorebookPanelIncludedTags);
+        persisted.lorebookPanelIncludedTags =
+          normalizedLorebookIncluded.length > 0
+            ? normalizedLorebookIncluded
+            : persisted.lorebookPanelActiveTag
+              ? [persisted.lorebookPanelActiveTag]
+              : [];
+        persisted.lorebookPanelExcludedTags = normalizePanelStringArray(persisted.lorebookPanelExcludedTags);
+        persisted.lorebookPanelTagMode = persisted.lorebookPanelTagMode === "any" ? "any" : "all";
         persisted.lorebookPanelTagsExpanded = persisted.lorebookPanelTagsExpanded === true;
         persisted.botBrowserPanelSort = normalizeBasicPanelSort(persisted.botBrowserPanelSort);
         persisted.presetPanelSort = normalizeLibrarySort(persisted.presetPanelSort);
@@ -5108,6 +5389,7 @@ export const useUIStore = create<UIState>()(
           persisted.showRoleplayThinkingInMessages && persisted.keepRoleplayThinkingExpanded === true;
         persisted.roleplayNarratorAvatarCycling = persisted.roleplayNarratorAvatarCycling !== false;
         persisted.roleplayNarratorAvatarBorders = persisted.roleplayNarratorAvatarBorders === true;
+        persisted.composerPictureWritesPrompt = persisted.composerPictureWritesPrompt === true;
         persisted.gameTextEffectsEnabled = persisted.gameTextEffectsEnabled !== false;
         persisted.defaultDialogueColor =
           typeof persisted.defaultDialogueColor === "string" ? persisted.defaultDialogueColor : "";
@@ -5123,9 +5405,25 @@ export const useUIStore = create<UIState>()(
           persistedState && typeof persistedState === "object" ? (persistedState as Record<string, unknown>) : {};
         const savedPanelFloats = normalizePanelFloats(persisted);
         for (const key of LEGACY_SETTINGS_FLOAT_KEYS) delete persisted[key];
+        const legacyLorebookTag =
+          typeof persisted.lorebookPanelActiveTag === "string" && persisted.lorebookPanelActiveTag.trim()
+            ? persisted.lorebookPanelActiveTag.trim()
+            : null;
+        const hydratedLorebookIncluded = normalizePanelStringArray(persisted.lorebookPanelIncludedTags);
         return {
           ...currentState,
           ...persisted,
+          characterPanelTagMode: persisted.characterPanelTagMode === "any" ? "any" : "all",
+          lorebookPanelActiveTag: legacyLorebookTag,
+          lorebookPanelIncludedTags:
+            hydratedLorebookIncluded.length > 0
+              ? hydratedLorebookIncluded
+              : legacyLorebookTag
+                ? [legacyLorebookTag]
+                : [],
+          lorebookPanelExcludedTags: normalizePanelStringArray(persisted.lorebookPanelExcludedTags),
+          lorebookPanelTagMode: persisted.lorebookPanelTagMode === "any" ? "any" : "all",
+          settingsShowAll: persisted.settingsShowAll === true,
           mariFloating: persisted.mariFloating === true,
           mariFloatRect: normalizeMariFloatRect(persisted.mariFloatRect),
           mariFloatZone: isMariFloatZone(persisted.mariFloatZone) ? persisted.mariFloatZone : null,
@@ -5134,6 +5432,7 @@ export const useUIStore = create<UIState>()(
               ? persisted.mariFloatDockWidth
               : null,
           connectionEditorFloat: normalizeConnectionEditorFloat(persisted.connectionEditorFloat),
+          editorFloat: normalizeEditorFloat(persisted.editorFloat),
           floatDocks: {},
           panelFloats: savedPanelFloats,
           panelFloatOpen: {},
@@ -5155,6 +5454,9 @@ export const useUIStore = create<UIState>()(
           recentModelPicks: Array.isArray(persisted.recentModelPicks)
             ? addRecentModelPick(persisted.recentModelPicks)
             : [],
+          starredModelOrder: normalizeStarredModelOrder(persisted.starredModelOrder),
+          messageActionPins: normalizeMessageActionPins(persisted.messageActionPins),
+          switcherPanes: normalizeSwitcherPanes(persisted.switcherPanes),
           connectionTestFailures:
             persisted.connectionTestFailures && typeof persisted.connectionTestFailures === "object"
               ? Object.fromEntries(
@@ -5179,6 +5481,10 @@ export const useUIStore = create<UIState>()(
           // One sidebar: a chat list saved open beside a panel (the old two-sidebar layout) gives the panel its place.
           ...(persisted.rightPanelOpen === true && persisted.sidebarOpen === true ? { sidebarOpen: false } : {}),
           roleplayChatWidthPercent: normalizeRoleplayChatWidthPercent(persisted.roleplayChatWidthPercent),
+          conversationBubbleWidthPercent: normalizeConversationWidthPercent(persisted.conversationBubbleWidthPercent),
+          conversationMessageBoxWidthPercent: normalizeConversationWidthPercent(
+            persisted.conversationMessageBoxWidthPercent,
+          ),
           chatWidgetFont: normalizeChatWidgetFont(persisted.chatWidgetFont),
           chatWidgetShape: normalizeChatWidgetShape(persisted.chatWidgetShape),
           chatWidgetButtonSize: normalizeChatWidgetButtonSize(persisted.chatWidgetButtonSize),

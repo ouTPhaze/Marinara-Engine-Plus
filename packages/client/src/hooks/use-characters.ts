@@ -52,7 +52,7 @@ import type { CustomTagPatch } from "../lib/custom-emoji";
 import type { GalleryTagKind } from "@marinara-engine/shared";
 import { galleryImageUploadForm, type GalleryImageUploadInput } from "../lib/gallery-image-upload";
 import { commitFolderParent, withPendingParents, type PendingFolderMove } from "../lib/folder-tree";
-export type { GalleryImageUploadInput, GalleryImageUploadMetadata } from "../lib/gallery-image-upload";
+export type { GalleryImageUploadMetadata } from "../lib/gallery-image-upload";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -75,7 +75,7 @@ export const characterKeys = {
     search: string,
     sort: string,
     favoriteFilter: string,
-    filters: { tags?: string[]; excludeTags?: string[]; folder?: string } = {},
+    filters: { tags?: string[]; tagMode?: "all" | "any"; excludeTags?: string[]; folder?: string } = {},
   ) => [...characterKeys.list(), "page", includeBuiltIn, search, sort, favoriteFilter, filters] as const,
   summariesRoot: () => [...characterKeys.all, "summaries"] as const,
   summaries: (idsKey: string) => [...characterKeys.all, "summaries", idsKey] as const,
@@ -138,8 +138,9 @@ export function useCharacterPages(options: {
   search?: string;
   sort?: string;
   favoriteFilter?: string;
-  /** Any of these tags. Sent to the server so filters cover cards that are not loaded yet. */
+  /** Included tags. Sent to the server so filters cover cards that are not loaded yet. */
   tags?: string[];
+  tagMode?: "all" | "any";
   excludeTags?: string[];
   /** A folder id, or "none" for cards that are in no folder. */
   folder?: string;
@@ -153,6 +154,7 @@ export function useCharacterPages(options: {
   return useInfiniteQuery({
     queryKey: characterKeys.page(includeBuiltIn, search, sort, favoriteFilter, {
       tags: options.tags,
+      tagMode: options.tagMode,
       excludeTags: options.excludeTags,
       folder: options.folder,
     }),
@@ -167,6 +169,7 @@ export function useCharacterPages(options: {
       if (sort) params.set("sort", sort);
       if (favoriteFilter) params.set("favoriteFilter", favoriteFilter);
       for (const tag of options.tags ?? []) params.append("tag", tag);
+      if (options.tagMode) params.set("tagMode", options.tagMode);
       for (const tag of options.excludeTags ?? []) params.append("excludeTag", tag);
       if (options.folder) params.set("folder", options.folder);
       return api.get<CharacterCatalogPage>(`/characters/catalog?${params.toString()}`, { signal });
@@ -184,6 +187,7 @@ export function useCharacterPanelCatalog(options: {
   sort: string;
   favoriteFilter: string;
   tags: string[];
+  tagMode?: "all" | "any";
   excludeTags: string[];
   /** A folder id or several comma-separated (their own cards), "none" (cards in no folder) or "any". */
   folder: string;
@@ -197,6 +201,7 @@ export function useCharacterPanelCatalog(options: {
       if (options.sort) params.set("sort", options.sort);
       if (options.favoriteFilter) params.set("favoriteFilter", options.favoriteFilter);
       for (const tag of options.tags) params.append("tag", tag);
+      if (options.tagMode) params.set("tagMode", options.tagMode);
       for (const tag of options.excludeTags) params.append("excludeTag", tag);
       return api.get<CharacterCatalogSummaryPage>(`/characters/catalog?${params.toString()}`, { signal });
     },
@@ -418,28 +423,6 @@ export async function reconcileUpdatedCard(qc: QueryClient, updatedCharacter: un
   qc.invalidateQueries({ queryKey: characterKeys.list() });
   // A chat may play this card as its persona after a move to Characters (#10015).
   qc.invalidateQueries({ queryKey: personaCacheKeys.inChat(updatedId), exact: true });
-}
-
-export interface CharacterSummaryDraft {
-  name?: string;
-  description?: string;
-  personality?: string;
-  scenario?: string;
-  backstory?: string;
-}
-
-/** Shared by the editor's single Generate action and the library's bulk run. */
-export function generateCharacterSummary(id: string, draft?: CharacterSummaryDraft) {
-  return api.post<{ summary: string }>(`/characters/${encodeURIComponent(id)}/summary/generate`, {
-    debugMode: useUIStore.getState().debugMode,
-    draft,
-  });
-}
-
-export function useGenerateCharacterSummary() {
-  return useMutation({
-    mutationFn: ({ id, draft }: { id: string; draft?: CharacterSummaryDraft }) => generateCharacterSummary(id, draft),
-  });
 }
 
 export type CharacterConvoProfileTarget = "aboutMe" | "behavior";
@@ -1323,6 +1306,17 @@ const personaListQuery = {
 
 export function usePersonas(enabled = true) {
   return useQuery({ ...personaListQuery, enabled });
+}
+
+/** Persona-library cards as full rows, extensions included (the flat `Persona` drops them). Under the persona list
+ *  key, so its invalidations reach it. */
+export function usePersonaCardRows(enabled = true) {
+  return useQuery({
+    queryKey: personaCacheKeys.cardRows,
+    queryFn: () => fetchAllCharacterPages<Character>({ library: "persona" }),
+    enabled,
+    staleTime: 5 * 60_000,
+  });
 }
 
 /**

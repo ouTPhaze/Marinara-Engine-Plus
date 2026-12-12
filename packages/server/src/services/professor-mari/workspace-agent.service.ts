@@ -99,6 +99,7 @@ import {
   normalizeMariContextDepth,
   DEFAULT_MARI_RUNTIME,
   isMariRuntime,
+  compactMariTraceStatus,
   type MariRuntime,
   MODEL_LISTS,
   buildMariChangeExcerpts,
@@ -931,7 +932,7 @@ export const WORKSPACE_TOOL_DEFINITIONS: WorkspaceToolDefinition[] = [
         itemOps: {
           type: "object",
           description:
-            "For character.wardrobe.update: change single Wardrobe items without resending the rest. add (whole items; id is made from the name when left out), update (partial items matched by id, else by name; omitted fields stay, null clears one, a sent tags/triggerTags/images list replaces that list), remove (ids or names), after (id or name to insert the add batch after; add appends by default). default: true on one outfit takes it off the others. Items you don't name stay exactly as stored. Read builtin-characters.",
+            "For character.wardrobe.update and persona.wardrobe.update (required there, an object): change single Wardrobe items without resending the rest. add (whole items; id is made from the name when left out), update (partial items matched by id, else by name; omitted fields stay, null clears one, a sent tags/triggerTags/images list replaces that list), remove (ids or names), after (id or name to insert the add batch after; add appends by default). default: true on one outfit takes it off the others. Items you don't name stay exactly as stored. Read builtin-characters.",
         },
         alternativeOps: {
           type: "object",
@@ -1647,8 +1648,8 @@ export function sanitizeTraceForStorage(trace: MariWorkspaceTraceItem[]): MariWo
         return content ? { type: "thinking", content, startedAt: item.startedAt, updatedAt: item.updatedAt } : null;
       }
       if (item.type === "status") {
-        const content = item.content.trim();
-        return content ? { type: "status", content: compactTraceText(content, 320) } : null;
+        const content = compactMariTraceStatus(item.content);
+        return content ? { type: "status", content } : null;
       }
       return {
         type: "tool",
@@ -4359,7 +4360,7 @@ export class ProfessorMariWorkspaceService {
       this.latestUnderstoodRequest = runUnderstoodRequest;
     };
     // Slice 70: the chips her last answer offered, saved on the message so they survive a reload; and the one
-    // chips-only round a question-shaped answer without chips may get (see askedWithoutChips below).
+    // chips-only round a question-shaped answer without chips may get (see chipRepairPending below).
     let runSuggestions: MariSuggestionChip[] = [];
     let runQuestions: MariQuestion[] = [];
     // Her to-do list, set once the run calls `todo` (`[]` = cleared); left undefined when it never does.

@@ -842,7 +842,12 @@ type RoleplaySurfaceProps = {
   isForkingScene?: boolean;
   onOpenScheduleEditor?: ComponentProps<typeof ChatCommonOverlays>["onOpenScheduleEditor"];
   onCloseSettings: (options?: { force?: boolean }) => void;
-  onIllustrate?: (prompt?: string, messageRange?: [string, string], promptTemplateId?: string) => void;
+  onIllustrate?: (
+    prompt?: string,
+    messageRange?: [string, string],
+    promptTemplateId?: string,
+    characterNames?: string[],
+  ) => void;
   onHtml?: (prompt?: string) => void | Promise<void>;
   onRoleplayVideo?: (description?: string) => void | Promise<void>;
   onIllustrateWithAgent?: (agentType: string) => void | Promise<void>;
@@ -2385,6 +2390,7 @@ export function ChatRoleplaySurface({
                 )}
                 <ChatInput
                   key={activeChatId}
+                  personaName={personaInfo?.name ?? null}
                   mode={isRoleplay ? "roleplay" : "conversation"}
                   combatAgentEnabled={combatAgentEnabled}
                   onStartEncounter={onStartEncounter}

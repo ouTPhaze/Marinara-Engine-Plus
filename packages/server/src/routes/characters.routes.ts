@@ -49,6 +49,7 @@ import {
   resolveDefaultAgentPromptTemplateId,
   mergeNegativePrompt,
   chatPlayerCardId,
+  withoutScheduleRunState,
 } from "@marinara-engine/shared";
 import type {
   CardLibrary,
@@ -108,7 +109,10 @@ import { compileImagePrompt } from "../services/image/image-prompt-compiler.js";
 import { readGalleryTagPayload } from "../services/image/gallery-tag-payload.js";
 import { resolveImagePromptReviewSize } from "../services/image/image-prompt-review.js";
 import { resolveImageConnectionFallback } from "../services/generation/media-connection-fallback.js";
-import { buildAvatarPortraitLeadPrompt } from "../services/image/avatar-generation-prompt.js";
+import {
+  buildAvatarPortraitLeadPrompt,
+  buildOutfitFullBodyLeadPrompt,
+} from "../services/image/avatar-generation-prompt.js";
 import {
   NOVELAI_V5_MAX_CHARACTER_PROMPTS,
   resolveNovelAiCharacterPromptLimit,
@@ -133,8 +137,8 @@ import {
   uploadConversationCallCharacterVideoClip,
 } from "../services/conversation/call-character-videos.service.js";
 import { removeSavedVideoFromDisk } from "../services/video/video-generation.js";
-import { copyFile, writeFile, mkdir, readFile, readdir, stat, unlink } from "fs/promises";
-import { basename, join, resolve, sep } from "path";
+import { copyFile, writeFile, mkdir, readFile, readdir, stat, unlink } from "node:fs/promises";
+import { basename, join, resolve, sep } from "node:path";
 import { DATA_DIR } from "../utils/data-dir.js";
 import {
   createJsonSlot,
@@ -145,7 +149,7 @@ import {
   toByteStream,
   type JsonSlotPart,
 } from "../utils/export-stream.js";
-import { createWriteStream, existsSync, rmSync } from "fs";
+import { createWriteStream, existsSync, rmSync } from "node:fs";
 import { normalizeTimestampOverrides } from "../services/import/import-timestamps.js";
 import {
   assertInsideDir,
@@ -172,6 +176,7 @@ import {
   cardFieldGenerationSchema,
   generateCardField,
 } from "../services/generation/card-field-generation.js";
+import { generateWardrobeItem, wardrobeItemGenerationSchema } from "../services/generation/wardrobe-item-generation.js";
 import { importSTLorebook } from "../services/import/st-lorebook.importer.js";
 import { embeddedSpriteSizesAreWithinLimits, MAX_EMBEDDED_SPRITE_COUNT } from "../services/import/marinara.importer.js";
 import { readOptionalSpriteCatalog, spriteDirectory } from "../services/sprites/sprite-catalog.js";
@@ -181,8 +186,8 @@ import {
   getEmbeddedLorebookId,
   syncCharacterBookFromLorebook,
 } from "../services/lorebook/character-book-sync.js";
-import { extname } from "path";
-import { pipeline } from "stream/promises";
+import { extname } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { newId } from "../utils/id-generator.js";
 import { createReplyFallbackNotifier } from "./generate/fallback-notification.js";
 import { AvatarStorageError, removeAvatarOwner } from "../services/avatars/storage.js";
@@ -656,10 +661,12 @@ type AvatarGenerationBody = {
   animation?: ImageAnimation;
 };
 
-type AvatarGenerationPurpose = "avatar" | "character-sheet" | "cover" | "background" | "sticker-sheet" | "emoji-sheet";
+type AvatarGenerationPurpose =
+  "avatar" | "outfit" | "character-sheet" | "cover" | "background" | "sticker-sheet" | "emoji-sheet";
 
 const AVATAR_GENERATION_PURPOSES: readonly AvatarGenerationPurpose[] = [
   "avatar",
+  "outfit",
   "character-sheet",
   "cover",
   "background",
@@ -697,6 +704,13 @@ function avatarGenerationPurposeInfo(purpose: AvatarGenerationBody["purpose"]) {
       } as const;
     case "cover":
       return { kind: "illustration", label: "Lorebook cover", hardNegative: COVER_HARD_NEGATIVE_PROMPT } as const;
+    // A wardrobe item's picture (#10462): an avatar in every respect but the framing, which shows the whole figure.
+    case "outfit":
+      return {
+        kind: "avatar",
+        label: "Wardrobe picture",
+        hardNegative: OUTFIT_GENERATION_HARD_NEGATIVE_PROMPT,
+      } as const;
     case "background":
       return {
         kind: "background",
@@ -772,6 +786,7 @@ const avatarGenerationPromptId = (name: string, purpose: AvatarGenerationBody["p
 
 const AVATAR_GENERATION_HARD_NEGATIVE_PROMPT =
   "text, captions, logos, watermarks, borders, UI, collage layouts, duplicate faces, extra people, cropped-off heads";
+const OUTFIT_GENERATION_HARD_NEGATIVE_PROMPT = `${AVATAR_GENERATION_HARD_NEGATIVE_PROMPT}, cropped legs, cropped feet, close-up`;
 const COVER_HARD_NEGATIVE_PROMPT = "text, captions, logos, watermarks, borders, UI, lettering, title text";
 const CHARACTER_SHEET_HARD_NEGATIVE_PROMPT =
   "text, captions, logos, watermarks, decorative borders, unrelated characters, extra limbs, inconsistent faces, cropped-off body parts";
@@ -875,6 +890,7 @@ async function buildAvatarGenerationPrompt(
     );
     return seeThrough ? withGallerySheetTransparency(sheetPrompt, transparencyTags) : sheetPrompt;
   }
+  if (body.purpose === "outfit") return buildOutfitFullBodyLeadPrompt({ name, promptMode: profile.promptMode });
   return buildAvatarPortraitLeadPrompt({
     name,
     profileSubjectTags: profile.subjectTags.avatar ?? "",
@@ -1315,6 +1331,14 @@ function cardFieldAlternativesForExport(value: unknown) {
   }
 }
 
+/** Shared plans and link stamps name this install's character ids, so a card leaves without them. */
+function stripScheduleRunState(extensions: Record<string, unknown>) {
+  const schedule = extensions.conversationSchedule;
+  if (schedule && typeof schedule === "object" && !Array.isArray(schedule)) {
+    extensions.conversationSchedule = withoutScheduleRunState(schedule);
+  }
+}
+
 async function buildNativeCharacterExport(
   db: DB,
   char: { id: string; createdAt: string; updatedAt: string; comment?: string | null; avatarPath?: string | null },
@@ -1329,6 +1353,7 @@ async function buildNativeCharacterExport(
     cardFieldAlternatives: cardFieldAlternativesForExport(extensions.cardFieldAlternatives),
   };
   delete portableExtensions.characterSheetImageId;
+  stripScheduleRunState(portableExtensions);
   const portableData = { ...data, extensions: portableExtensions };
   const gallery = await galleryStorage.listByCharacterId(char.id);
   const slot = createJsonSlot();
@@ -1385,6 +1410,7 @@ export function buildCompatibleCharacterExport(
     delete extensions[key];
   }
   delete extensions.characterSheetImageId;
+  stripScheduleRunState(extensions);
   if (!keepOnboarding) delete extensions.onboarding;
   extensions.useCharacterSheetAsReference = false;
   if (sprites.length > 0 || spriteCatalog !== undefined) {
@@ -1831,6 +1857,7 @@ export async function charactersRoutes(app: FastifyInstance) {
       sort?: string;
       favoriteFilter?: string;
       tag?: string | string[];
+      tagMode?: string;
       excludeTag?: string | string[];
       folder?: string;
       view?: string;
@@ -1854,6 +1881,7 @@ export async function charactersRoutes(app: FastifyInstance) {
       sort: page.sort,
       favoriteFilter: page.favoriteFilter,
       tags: list(req.query.tag),
+      tagMode: req.query.tagMode === "all" ? "all" : "any",
       excludeTags: list(req.query.excludeTag),
       folder,
     });
@@ -1973,55 +2001,75 @@ export async function charactersRoutes(app: FastifyInstance) {
     return result;
   });
 
-  // Both editors use the summary connection policy, without saving the generated draft.
+  // The editor wands (card fields, wardrobe items #10461) use the summary connection policy, without saving the
+  // generated draft. A closed request aborts the model call; the client words the output-limit error itself.
+  const runEditorGeneration = async (
+    kind: "character" | "persona",
+    id: string,
+    reply: FastifyReply,
+    label: string,
+    run: (
+      connection: Extract<Awaited<ReturnType<typeof resolveChatSummaryConnection>>, { ok: true }>,
+      signal: AbortSignal,
+    ) => Promise<unknown>,
+  ) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!reply.raw.writableFinished) controller.abort(new Error(`${label} cancelled`));
+    };
+    reply.raw.once("close", onClose);
+    if (reply.raw.destroyed) onClose();
+    try {
+      controller.signal.throwIfAborted();
+      const entity = kind === "persona" ? await storage.getPersona(id) : await storage.getById(id);
+      controller.signal.throwIfAborted();
+      if (!entity) return notFound(reply, kind === "persona" ? "Persona not found" : "Character not found");
+      const defaultConnection = await connections.getDefault();
+      const connection = await resolveChatSummaryConnection({
+        chatMetadata: {},
+        defaultConnectionId: defaultConnection?.id,
+        connections,
+        resolveBaseUrl,
+      });
+      controller.signal.throwIfAborted();
+      if (!connection.ok) return reply.status(400).send({ error: connection.error });
+      const body = await run(connection, controller.signal);
+      controller.signal.throwIfAborted();
+      return reply.send(body);
+    } catch (error) {
+      if (controller.signal.aborted || reply.raw.destroyed) return;
+      logger.error(error, `${label} failed`);
+      const code = (error as { code?: unknown } | null)?.code;
+      return reply.status(502).send({
+        error: error instanceof Error ? error.message : `${label} failed`,
+        ...(code === CARD_FIELD_OUTPUT_LIMIT ? { code } : {}),
+      });
+    } finally {
+      reply.raw.off("close", onClose);
+    }
+  };
+
   for (const kind of ["character", "persona"] as const) {
-    const path = kind === "persona" ? "/personas/:id/card-field/generate" : "/:id/card-field/generate";
-    app.post<{ Params: { id: string }; Body: unknown }>(path, async (req, reply) => {
+    const prefix = kind === "persona" ? "/personas/:id" : "/:id";
+    app.post<{ Params: { id: string }; Body: unknown }>(`${prefix}/card-field/generate`, async (req, reply) => {
       const parsed = cardFieldGenerationSchema.safeParse(req.body);
       if (!parsed.success) {
         return reply.status(400).send({ error: "Invalid card field generation request", issues: parsed.error.issues });
       }
-      const controller = new AbortController();
-      const onClose = () => {
-        if (!reply.raw.writableFinished) controller.abort(new Error("Card field generation cancelled"));
-      };
-      reply.raw.once("close", onClose);
-      if (reply.raw.destroyed) onClose();
-      try {
-        controller.signal.throwIfAborted();
-        const entity =
-          kind === "persona" ? await storage.getPersona(req.params.id) : await storage.getById(req.params.id);
-        controller.signal.throwIfAborted();
-        if (!entity) return notFound(reply, kind === "persona" ? "Persona not found" : "Character not found");
-        const defaultConnection = await connections.getDefault();
-        const connection = await resolveChatSummaryConnection({
-          chatMetadata: {},
-          defaultConnectionId: defaultConnection?.id,
-          connections,
-          resolveBaseUrl,
-        });
-        controller.signal.throwIfAborted();
-        if (!connection.ok) return reply.status(400).send({ error: connection.error });
-        const text = await generateCardField({
-          kind,
-          entityId: req.params.id,
-          ...parsed.data,
-          connection,
-          signal: controller.signal,
-        });
-        controller.signal.throwIfAborted();
-        return reply.send({ text });
-      } catch (error) {
-        if (controller.signal.aborted || reply.raw.destroyed) return;
-        logger.error(error, "Card field generation failed");
-        const code = (error as { code?: unknown } | null)?.code;
-        return reply.status(502).send({
-          error: error instanceof Error ? error.message : "Card field generation failed",
-          ...(code === CARD_FIELD_OUTPUT_LIMIT ? { code } : {}),
-        });
-      } finally {
-        reply.raw.off("close", onClose);
+      return runEditorGeneration(kind, req.params.id, reply, "Card field generation", async (connection, signal) => ({
+        text: await generateCardField({ kind, entityId: req.params.id, ...parsed.data, connection, signal }),
+      }));
+    });
+    app.post<{ Params: { id: string }; Body: unknown }>(`${prefix}/wardrobe-item/generate`, async (req, reply) => {
+      const parsed = wardrobeItemGenerationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return reply
+          .status(400)
+          .send({ error: "Invalid wardrobe item generation request", issues: parsed.error.issues });
       }
+      return runEditorGeneration(kind, req.params.id, reply, "Wardrobe item generation", (connection, signal) =>
+        generateWardrobeItem({ kind, entityId: req.params.id, request: parsed.data, connection, signal }),
+      );
     });
   }
 
@@ -2271,6 +2319,8 @@ export async function charactersRoutes(app: FastifyInstance) {
       styleProfileId: body.styleProfileId,
       imageDefaults,
       hardNegative: purposeInfo.hardNegative,
+      // The outfit lead owns the framing; the profile's avatar tags would crop it to the upper body.
+      omitProfileSubjectTags: body.purpose === "outfit",
     });
     const previewSize = resolveImagePromptReviewSize({
       connection: resolved.conn,
@@ -2370,6 +2420,8 @@ export async function charactersRoutes(app: FastifyInstance) {
           styleProfileId: body.styleProfileId,
           imageDefaults,
           hardNegative: purposeInfo.hardNegative,
+          // The outfit lead owns the framing; the profile's avatar tags would crop it to the upper body.
+          omitProfileSubjectTags: body.purpose === "outfit",
         });
 
     // Any connection keeps them: generateImage sends them natively where NovelAI takes them, else as prompt lines.
@@ -3392,9 +3444,80 @@ export async function charactersRoutes(app: FastifyInstance) {
   type ExportBudget = { remainingBytes: number };
   type CardExportRow = NonNullable<Awaited<ReturnType<typeof storage.getById>>>;
   type PersonaExportRow = NonNullable<Awaited<ReturnType<typeof storage.getPersona>>>;
+  type CardBulkExportFormat = ExportFormat | "compatible-png";
+
+  /** Builds a Chara Card V2 PNG with the card's avatar and sprites baked in (works for characters and personas). */
+  async function buildCardPngBuffer(
+    char: CardExportRow,
+    budget?: ExportBudget,
+  ): Promise<{ name: string; buffer: Buffer } | { limitExceeded: true }> {
+    const sprites = await readSpritesForId(char.id, true);
+    if (!sprites) return { limitExceeded: true };
+    const charData = await embedCardReferenceImages(JSON.parse(char.data), budget);
+    const v2Envelope = buildCompatibleCharacterExport(charData, sprites, {
+      keepOnboarding: true,
+      spriteCatalog: readOptionalSpriteCatalog(char.id),
+    });
+    const charaBase64 = Buffer.from(JSON.stringify(v2Envelope), "utf-8").toString("base64");
+
+    let pngBuffer: Buffer;
+    if (char.avatarPath) {
+      const filename = char.avatarPath.split("?")[0]!.split("/").pop()!;
+      const avatarFile = join(DATA_DIR, "avatars", filename);
+      if (existsSync(avatarFile)) {
+        try {
+          const avatarBuffer = await readFile(avatarFile);
+          const imageInfo = isAllowedImageBuffer(avatarBuffer, extname(filename));
+          if (imageInfo?.mimeType === "image/png") {
+            pngBuffer = avatarBuffer;
+          } else if (imageInfo) {
+            const sharp = (await import("sharp")).default;
+            pngBuffer = await sharp(avatarBuffer).png().toBuffer();
+          } else {
+            pngBuffer = createMinimalPng();
+          }
+        } catch (err) {
+          logger.warn(err, "Failed to prepare avatar PNG for character card export");
+          pngBuffer = createMinimalPng();
+        }
+      } else {
+        pngBuffer = createMinimalPng();
+      }
+    } else {
+      pngBuffer = createMinimalPng();
+    }
+
+    const resultPng = injectTextChunk(pngBuffer, "chara", charaBase64);
+    return {
+      name: String(charData.name || (char.library === "persona" ? "persona" : "character")),
+      buffer: Buffer.from(resultPng),
+    };
+  }
 
   /** One file of a bulk export, read only as the ZIP is sent (#7115). */
-  async function characterExportFile(char: CardExportRow, index: number, format: ExportFormat, budget: ExportBudget) {
+  async function characterExportFile(
+    char: CardExportRow,
+    index: number,
+    format: CardBulkExportFormat,
+    budget: ExportBudget,
+  ) {
+    if (format === "compatible-png") {
+      const built = await buildCardPngBuffer(char, budget);
+      if ("buffer" in built) {
+        return {
+          stem: toSafeExportName(built.name, `character-${index + 1}`),
+          extension: "png",
+          content: singleChunk(built.buffer),
+        };
+      }
+      // Sprite collection exceeded PNG limit: fall back to compatible JSON for this card.
+      const charData = await embedCardReferenceImages(JSON.parse(char.data), budget);
+      return {
+        stem: toSafeExportName(String(charData.name ?? "character"), `character-${index + 1}`),
+        extension: "json",
+        content: singleChunk(JSON.stringify(buildCompatibleCharacterExport(charData), null, 2)),
+      };
+    }
     const charData = await embedCardReferenceImages(JSON.parse(char.data), budget);
     return {
       stem: toSafeExportName(String(charData.name ?? "character"), `character-${index + 1}`),
@@ -3409,21 +3532,35 @@ export async function charactersRoutes(app: FastifyInstance) {
   async function personaExportFile(
     persona: PersonaExportRow,
     index: number,
-    format: ExportFormat,
+    format: CardBulkExportFormat,
     budget: ExportBudget,
+    cardRow?: CardExportRow | null,
   ) {
+    if (format === "compatible-png") {
+      const row = cardRow ?? (await storage.getById(persona.id));
+      if (row) {
+        const built = await buildCardPngBuffer(row, budget);
+        if ("buffer" in built) {
+          return {
+            stem: toSafeExportName(built.name, `unnamed-persona-${index + 1}`),
+            extension: "png",
+            content: singleChunk(built.buffer),
+          };
+        }
+      }
+    }
     const canonical = canonicalizePersonaForExport(persona);
     canonical.row = await embedExportedWardrobeImages(canonical.row, budget);
+    const useCompatible = format === "compatible" || format === "compatible-png";
     return {
       stem: toSafeExportName(
         canonical.usesFallbackName ? "" : String(canonical.row.name),
         `unnamed-persona-${index + 1}`,
       ),
-      extension: format === "compatible" ? "json" : "marinara.json",
-      content:
-        format === "compatible"
-          ? singleChunk(JSON.stringify(buildCompatiblePersonaExport(canonical.row), null, 2))
-          : streamNativeExport(await buildNativePersonaExport(app.db, canonical.row, personaGallery), 2),
+      extension: useCompatible ? "json" : "marinara.json",
+      content: useCompatible
+        ? singleChunk(JSON.stringify(buildCompatiblePersonaExport(canonical.row), null, 2))
+        : streamNativeExport(await buildNativePersonaExport(app.db, canonical.row, personaGallery), 2),
     };
   }
 
@@ -3460,19 +3597,21 @@ export async function charactersRoutes(app: FastifyInstance) {
   });
 
   app.post("/export-bulk", async (req, reply) => {
-    const { ids, format = "native" } = req.body as { ids?: string[]; format?: ExportFormat };
+    const { ids, format = "native" } = req.body as { ids?: string[]; format?: CardBulkExportFormat };
     if (!Array.isArray(ids) || ids.length === 0) {
       return reply.status(400).send({ error: "ids array is required" });
     }
 
     // Each card in its own library's format (#10015, one door). A batch of personas only is named like the persona
     // route's; any other batch, mixed ones included, like a character batch.
-    const cards: Array<{ kind: "character"; row: CardExportRow } | { kind: "persona"; row: PersonaExportRow }> = [];
+    const cards: Array<
+      { kind: "character"; row: CardExportRow } | { kind: "persona"; row: PersonaExportRow; cardRow: CardExportRow }
+    > = [];
     for (const id of ids) {
       const char = await storage.getById(id);
       if (!char) continue;
       const persona = char.library === "persona" ? await storage.getPersona(id) : null;
-      cards.push(persona ? { kind: "persona", row: persona } : { kind: "character", row: char });
+      cards.push(persona ? { kind: "persona", row: persona, cardRow: char } : { kind: "character", row: char });
     }
     if (cards.length === 0) {
       return notFound(reply, "No characters found for the provided ids");
@@ -3483,18 +3622,17 @@ export async function charactersRoutes(app: FastifyInstance) {
     const files = (async function* () {
       for (const [index, card] of cards.entries()) {
         yield card.kind === "persona"
-          ? await personaExportFile(card.row, index, format, exportBudget)
+          ? await personaExportFile(card.row, index, format, exportBudget, card.cardRow)
           : await characterExportFile(card.row, index, format, exportBudget);
       }
     })();
     const batch = cards.every((card) => card.kind === "persona") ? "personas" : "characters";
+    const zipPrefix =
+      format === "compatible-png" ? "compatible-png" : format === "compatible" ? "compatible" : "marinara";
 
     return reply
       .header("Content-Type", "application/zip")
-      .header(
-        "Content-Disposition",
-        `attachment; filename="${format === "compatible" ? `compatible-${batch}.zip` : `marinara-${batch}.zip`}"`,
-      )
+      .header("Content-Disposition", `attachment; filename="${zipPrefix}-${batch}.zip"`)
       .send(streamExportZip(files));
   });
 
@@ -3690,54 +3828,16 @@ export async function charactersRoutes(app: FastifyInstance) {
     const char = await storage.getById(req.params.id);
     if (!char) return notFound(reply, "Character not found");
 
-    const charData = await embedCardReferenceImages(JSON.parse(char.data));
-    const sprites = await readSpritesForId(char.id, true);
-    if (!sprites) {
+    const built = await buildCardPngBuffer(char);
+    if ("limitExceeded" in built) {
       return reply.status(413).send({ error: "Sprite collection exceeds compatible PNG export limits" });
     }
-    const v2Envelope = buildCompatibleCharacterExport(charData, sprites, {
-      keepOnboarding: true,
-      spriteCatalog: readOptionalSpriteCatalog(char.id),
-    });
-    const charaBase64 = Buffer.from(JSON.stringify(v2Envelope), "utf-8").toString("base64");
 
-    // Read avatar image or create a minimal 1x1 transparent PNG fallback
-    let pngBuffer: Buffer;
-    if (char.avatarPath) {
-      // avatarPath is like /api/avatars/file/abc123.png — extract filename
-      const filename = char.avatarPath.split("?")[0]!.split("/").pop()!;
-      const avatarFile = join(DATA_DIR, "avatars", filename);
-      if (existsSync(avatarFile)) {
-        try {
-          const avatarBuffer = await readFile(avatarFile);
-          const imageInfo = isAllowedImageBuffer(avatarBuffer, extname(filename));
-          if (imageInfo?.mimeType === "image/png") {
-            pngBuffer = avatarBuffer;
-          } else if (imageInfo) {
-            const sharp = (await import("sharp")).default;
-            pngBuffer = await sharp(avatarBuffer).png().toBuffer();
-          } else {
-            pngBuffer = createMinimalPng();
-          }
-        } catch (err) {
-          logger.warn(err, "Failed to prepare avatar PNG for character card export");
-          pngBuffer = createMinimalPng();
-        }
-      } else {
-        pngBuffer = createMinimalPng();
-      }
-    } else {
-      pngBuffer = createMinimalPng();
-    }
-
-    // Inject "chara" tEXt chunk into the PNG
-    const resultPng = injectTextChunk(pngBuffer, "chara", charaBase64);
-
-    const safeName = encodeURIComponent(charData.name || "character");
+    const safeName = encodeURIComponent(built.name);
     return reply
       .header("Content-Type", "image/png")
       .header("Content-Disposition", `attachment; filename="${safeName}.png"`)
-      .send(Buffer.from(resultPng));
+      .send(built.buffer);
   });
 
   // ── Avatar Upload ──
@@ -4054,7 +4154,7 @@ export async function charactersRoutes(app: FastifyInstance) {
   );
 
   app.post("/personas/export-bulk", async (req, reply) => {
-    const { ids, format = "native" } = req.body as { ids?: string[]; format?: ExportFormat };
+    const { ids, format = "native" } = req.body as { ids?: string[]; format?: CardBulkExportFormat };
     if (!Array.isArray(ids) || ids.length === 0) {
       return reply.status(400).send({ error: "ids array is required" });
     }
@@ -4075,13 +4175,12 @@ export async function charactersRoutes(app: FastifyInstance) {
         yield await personaExportFile(persona, index, format, exportBudget);
       }
     })();
+    const zipPrefix =
+      format === "compatible-png" ? "compatible-png" : format === "compatible" ? "compatible" : "marinara";
 
     return reply
       .header("Content-Type", "application/zip")
-      .header(
-        "Content-Disposition",
-        `attachment; filename="${format === "compatible" ? "compatible-personas.zip" : "marinara-personas.zip"}"`,
-      )
+      .header("Content-Disposition", `attachment; filename="${zipPrefix}-personas.zip"`)
       .send(streamExportZip(files));
   });
 

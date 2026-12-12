@@ -56,6 +56,7 @@ import type { AdvancedMemoryJob, AdvancedMemoryReceipt, AdvancedMemoryStatus } f
 import { discardPendingGameStatePatch } from "./use-game-state-patcher";
 import { spatialContextKeys } from "./use-spatial-context";
 import { getCachedTTSConfig } from "./use-tts";
+import { formatTrackerAgentBubble } from "../lib/tracker-agent-bubble";
 import {
   shouldKeepPendingSpatialTransition,
   spatialOwnerTurnRecoveryPath,
@@ -103,6 +104,8 @@ type RetryAgentsOptions = {
   illustratorMessageRange?: [string, string];
   /** Scene guidance from /illustrate template=…, for that Prompt Mode's prompt writer. */
   illustratorRequest?: string;
+  /** Who /illustrate characters="…" picked: the prompt writer depicts only these people. */
+  illustratorCharacterNames?: string[];
   /** Force image generation for the retried custom image agents' results (snapshot button, #4682). */
   forceImageGeneration?: boolean;
   /** The player's direction for a Guided CYOA re-roll. */
@@ -3226,12 +3229,7 @@ export function useGenerate() {
             case "illustration": {
               recordClientRuntimeEvent("image-arrived");
               illustrationSettled = true;
-              const illData = event.data as {
-                messageId: string;
-                imageUrl: string;
-                reason?: string;
-              };
-              toast(illData.reason ? `🎨 ${illData.reason}` : "🎨 Scene illustration generated");
+              // #10595: no toast. The image appears on the message, and a large popup covered the reply on phones.
               // Roleplay can already have handed off to the durable row while other
               // agents still own this stream. Show its saved image immediately;
               // only defer when the live message presentation still owns the row.
@@ -3948,21 +3946,23 @@ export function useGenerate() {
               fallbackCharacterId,
             );
             const characterName = notifiedCharacterId ? getCachedCharacterName(qc, notifiedCharacterId) : null;
-            const uiState = useUIStore.getState();
             const notification = {
               characterName,
               title: replyNotificationTitle(chat?.mode ?? chatModeForGeneration, characterName),
               tag: `marinara-chat-${params.chatId}`,
             };
             notifyWhenReady(() => {
+              const uiState = useUIStore.getState();
               void showLocalMessageNotification({
                 ...notification,
+                allowWhenFocused: uiState.notificationsWhenFocused,
                 enabled: params.autonomous
                   ? uiState.conversationBrowserNotifications
                   : uiState.generationBrowserNotifications,
               });
               showNativeMessageNotification({
                 ...notification,
+                allowWhenFocused: uiState.notificationsWhenFocused,
                 enabled: params.autonomous
                   ? uiState.conversationMobileNotifications
                   : uiState.generationMobileNotifications,
@@ -4102,6 +4102,9 @@ export function useGenerate() {
             ...(options?.illustratorStillOnly ? { illustratorStillOnly: true } : {}),
             ...(options?.illustratorMessageRange ? { illustratorMessageRange: options.illustratorMessageRange } : {}),
             ...(options?.illustratorRequest ? { illustratorRequest: options.illustratorRequest } : {}),
+            ...(options?.illustratorCharacterNames?.length
+              ? { illustratorCharacterNames: options.illustratorCharacterNames }
+              : {}),
             ...(options?.forceImageGeneration ? { forceImageGeneration: true } : {}),
             ...(options?.cyoaGuidance ? { cyoaGuidance: options.cyoaGuidance } : {}),
             musicPlayerEnabled: useUIStore.getState().musicPlayerEnabled,
@@ -4407,14 +4410,9 @@ export function useGenerate() {
             }
             case "illustration": {
               recordClientRuntimeEvent("image-arrived");
-              const illData = event.data as {
-                messageId: string;
-                imageUrl: string;
-                reason?: string;
-                galleryId?: unknown;
-              };
+              const illData = event.data as { galleryId?: unknown };
               if (typeof illData.galleryId === "string") options?.onIllustration?.(illData.galleryId);
-              toast(illData.reason ? `🎨 ${illData.reason}` : "🎨 Scene illustration generated");
+              // #10595: no toast, as in a chat's own generation.
               // Refresh messages so the illustration attachment appears
               if (isActiveChat()) {
                 qc.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
@@ -4661,14 +4659,7 @@ function formatAgentBubble(agentType: string, agentName: string, data: unknown):
     }
 
     case "character-tracker": {
-      const chars = (d.presentCharacters as any[]) ?? [];
-      if (!chars.length) return null;
-      return chars
-        .map((c: any) => {
-          const emoji = c.emoji ? `${c.emoji} ` : "👤 ";
-          return `${emoji}${c.name}`;
-        })
-        .join(", ");
+      return formatTrackerAgentBubble("character-tracker", d);
     }
 
     case "background": {
@@ -4743,15 +4734,7 @@ function formatAgentBubble(agentType: string, agentName: string, data: unknown):
     }
 
     case "persona-stats": {
-      const stats = (d.stats as any[]) ?? [];
-      const status = d.status as string;
-      if (!stats.length && !status) return null;
-      const parts: string[] = [];
-      if (status) parts.push(status);
-      for (const s of stats) {
-        parts.push(`${s.name}: ${s.value}/${s.max ?? 100}`);
-      }
-      return `📊 ${parts.join(" · ")}`;
+      return formatTrackerAgentBubble("persona-stats", d);
     }
 
     case "illustrator": {

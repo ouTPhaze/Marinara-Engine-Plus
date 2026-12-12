@@ -17,9 +17,11 @@ import {
   capImportedRulesetSheets,
   containsDecisionStatements,
   dropUnreadableOnboarding,
+  isJsonRecord,
   isPatternSafe,
   ONBOARDING_MAX_QUESTIONS,
   splitCharacterDescription,
+  withoutScheduleRunState,
   type DescriptionSplitResult,
 } from "@marinara-engine/shared";
 import type {
@@ -29,10 +31,10 @@ import type {
   CreateRegexScriptInput,
   RegexPlacement,
 } from "@marinara-engine/shared";
-import { existsSync, mkdirSync } from "fs";
-import { unlink, writeFile } from "fs/promises";
-import { join } from "path";
-import { randomUUID } from "crypto";
+import { existsSync, mkdirSync } from "node:fs";
+import { unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { DATA_DIR } from "../../utils/data-dir.js";
 import { isAllowedImageBuffer } from "../../utils/security.js";
 import { parseJsonBytes } from "../../utils/large-json.js";
@@ -173,6 +175,8 @@ export interface STCharacterImportOptions {
    * "merge" (default) keeps yours and brings in the author's changes, "card" takes the card's, "mine" keeps yours.
    */
   creatorNotes?: CreatorNotesUpdate;
+  /** Which card library the imported card lands in (defaults to "character"). */
+  library?: "character" | "persona";
 }
 
 /** A character in the library that an imported card may be a newer release of. */
@@ -463,7 +467,14 @@ export async function importSTCharacter(raw: Record<string, unknown>, db: DB, op
 
   let character: unknown;
   try {
-    character = await storage.create(data, avatarPath, normalizedTimestamps);
+    // Shared plans and link stamps name other characters' ids; a new card plans its own. An update keeps its own.
+    // Stripped on `data` itself, since later writes (the embedded lorebook's beforeCommit) spread its extensions.
+    if (isJsonRecord(data.extensions?.conversationSchedule)) {
+      data.extensions.conversationSchedule = withoutScheduleRunState(
+        data.extensions.conversationSchedule,
+      ) as typeof data.extensions.conversationSchedule;
+    }
+    character = await storage.create(data, avatarPath, normalizedTimestamps, null, options?.library);
   } catch (err) {
     // The picture was saved first; without a character it would stay behind as an orphan file.
     await removeUnusedImportedAvatar(db, avatarPath);
@@ -767,17 +778,22 @@ export type CharacterMatchCandidates = Array<{
   updatedAt: string;
 }>;
 
-export async function loadCharacterMatchCandidates(db: DB): Promise<CharacterMatchCandidates> {
+export async function loadCharacterMatchCandidates(
+  db: DB,
+  library?: "character" | "persona",
+): Promise<CharacterMatchCandidates> {
   const rows = await db
     .select({
       id: charactersTable.id,
       data: charactersTable.data,
       avatarPath: charactersTable.avatarPath,
       updatedAt: charactersTable.updatedAt,
+      library: charactersTable.library,
     })
     .from(charactersTable);
   const candidates: CharacterMatchCandidates = [];
   for (const row of rows) {
+    if (library && (row.library ?? "character") !== library) continue;
     try {
       const data = JSON.parse(row.data) as unknown;
       if (!data || typeof data !== "object") continue;
@@ -857,6 +873,7 @@ const USER_OWNED_EXTENSION_KEYS = new Set([
   "conversationStatusOverride",
   "conversationSchedule",
   "conversationScheduleAutoRenew",
+  "conversationScheduleLinks",
   "phoneticName",
   "combatIcon",
   "rulesetSheets",

@@ -33,13 +33,16 @@ import { preloadRightPanel } from "./right-panel-panels";
 import { iconPullFor } from "./PanelFloatHost";
 import { useTranslation } from "react-i18next";
 import {
+  isEditorFloating,
   isFloatPanel,
+  isMobileShellViewport,
   selectIsHomeSurfaceVisible,
   selectPanelFloat,
   selectPanelInSidebar,
   selectSidebarShown,
   useUIStore,
 } from "../../stores/ui.store";
+import { requestCloseAllSurfaces } from "../../lib/back-layers";
 import { zapSidebarHome } from "../../lib/zap-home";
 import { useChatStore } from "../../stores/chat.store";
 import { cn } from "../../lib/utils";
@@ -66,6 +69,13 @@ import {
   PersonalExtensionContributionsMenu,
   PersonalExtensionTopbarButtons,
 } from "./PersonalExtensionContributionsMenu";
+import {
+  TOPBAR_ACCENT_ICON_CLASS,
+  TOPBAR_ACTIVE_BUTTON_CLASS,
+  TOPBAR_BUTTON_CLASS,
+  TOPBAR_COARSE_TARGET_CLASS,
+  TopBarDockHost,
+} from "./TopBarDock";
 
 // English source text for `localize()` - the lookup matches on the literal string, not the key.
 const MARI_EDGE_GLOW_LABEL: Record<Exclude<MariEdgeGlow, null>, string> = {
@@ -127,14 +137,10 @@ const COMPACT_OVERFLOW_TOPBAR_QUERY = "(max-width: 767px)";
 const PHONE_OVERFLOW_HIDDEN_CLASS = "max-sm:hidden";
 const COMPACT_OVERFLOW_HIDDEN_CLASS = "max-md:hidden";
 // UX-16: a touch screen gets 44 px top-bar buttons, the minimum touch target.
-const TOPBAR_COARSE_TARGET_CLASS = "[@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11";
-const TOPBAR_BUTTON_CLASS = `mari-topbar-action relative flex h-8 w-8 items-center justify-center rounded-lg p-0 transition-all hover:bg-[var(--accent)] active:scale-95 ${TOPBAR_COARSE_TARGET_CLASS}`;
 const TOPBAR_PANEL_BUTTON_CLASS = `mari-topbar-action relative flex h-8 w-8 items-center justify-center rounded-lg p-0 transition-[background-color,color,box-shadow,opacity] duration-200 ${TOPBAR_COARSE_TARGET_CLASS}`;
-const TOPBAR_ACTIVE_BUTTON_CLASS = "bg-[var(--accent)] shadow-sm";
 const TOPBAR_FORCE_HOVER_CLASS = "bg-[var(--accent)]";
 /** Room kept between Home and the panel buttons when the docks squeeze the top bar (#10024): its gap-2. */
 const TOPBAR_NEED_GAP_PX = 8;
-const TOPBAR_ACCENT_ICON_CLASS = "mari-topbar-accent-icon mari-accent-animated";
 const CHAT_TOPBAR_GRADIENT_ID = "mari-topbar-chats-gradient";
 const HOME_LONG_PRESS_MS = 550;
 
@@ -143,6 +149,9 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const { t } = useTranslation();
   const { poses: mariPoses } = useMariAppearancePack();
   const compactAppHeader = useUIStore((s) => s.compactAppHeader);
+  // Portaled controls (compact Home tabs, docked chat buttons) need the pull's native listeners: React events
+  // from a portal bubble through the component that owns it, not through this bar.
+  const portaledBarControls = useUIStore((s) => s.compactAppHeader || s.chatSettingsInTopBar || s.worldStateInTopBar);
   const mariEdgeGlow = useMariEdgeGlow();
   const { contributions } = usePersonalExtensionContributions();
   const sidebarOpen = useUIStore(selectSidebarShown);
@@ -277,7 +286,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
   const pull = usePullToOpenOmnibar({
     onPullStart: clearHomeLongPress,
     onOpen: handlePullOpen,
-    nativeHeaderRef: compactAppHeader ? headerRef : undefined,
+    nativeHeaderRef: portaledBarControls ? headerRef : undefined,
   });
 
   const handleRightPanelClick = useCallback(
@@ -297,15 +306,27 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
     [prepareMobileTopbarNavigation, toggleRightPanel],
   );
 
-  const handleHomeClick = useCallback(() => {
+  const handleHomeClick = useCallback(async () => {
     if (suppressHomeClickRef.current) {
       suppressHomeClickRef.current = false;
       return;
     }
 
+    // Home clears the screen back to Home (#10447): the open editors and the free-floating panel windows. What is
+    // docked (a panel or the editor's window at an edge, or full) is layout, like the sidebar, and stays. An editor's
+    // unsaved changes are asked about first, so Home never drops them; kept editing, Home stops.
+    const ui = useUIStore.getState();
+    const editorDocked = isEditorFloating(ui, isMobileShellViewport()) && ui.editorFloat.zone !== null;
+    const chatBefore = useChatStore.getState().activeChatId;
+    // Noted now: once a held save lets the editor close, its library is already back in its window.
+    const asideBefore = editorDocked ? null : (ui.panelAside?.id ?? null);
+    if (!editorDocked && !(await requestCloseAllSurfaces())) return;
+    // A chat opened while an editor saved its way out is the newer choice: Home doesn't undo it.
+    if (useChatStore.getState().activeChatId !== chatBefore) return;
     window.dispatchEvent(new Event("marinara:home-professor-mari-close"));
     setActiveChatId(null);
-    closeAllDetails();
+    if (!editorDocked) closeAllDetails();
+    useUIStore.getState().closeFloatingPanels(asideBefore);
     // Home always lands on Home's own page, not on the experience tab left open there, nor on one a scene
     // is still waiting to return to.
     setHomeTab("home");
@@ -538,7 +559,7 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
       ref={headerRef}
       data-component="TopBar"
       data-sidebar-side={sidebarOnLeft ? "left" : undefined}
-      {...(compactAppHeader ? { [pull.zoneAttribute]: "" } : pull.handlers)}
+      {...(portaledBarControls ? { [pull.zoneAttribute]: "" } : pull.handlers)}
       data-compact-app-header={compactAppHeader ? "" : undefined}
       onPointerLeave={clearTopbarHover}
       onPointerOver={handleTopbarPointerOver}
@@ -607,6 +628,8 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
             className={cn("relative min-w-0 flex-1 items-center", isHomeSurface ? "flex" : "hidden")}
           />
         ) : null}
+        {/* Phones: World State, when Appearance docks it here (TopBarDock). */}
+        <TopBarDockHost slot="center" className="flex min-w-0 flex-1 justify-center" />
         {musicDjInstalled ? (
           <>
             {spotifyDesktopViewport && <SpotifyMiniPlayer forceFloating={spotifyUseFloatingFallback} />}
@@ -715,6 +738,8 @@ export function TopBar({ mobileTopbarNavigation }: { mobileTopbarNavigation: boo
 
         <PersonalExtensionTopbarButtons className={overflowHiddenClass} />
         <PersonalExtensionContributionsMenu />
+        {/* Phones: Chat Settings, when Appearance docks it here (TopBarDock). */}
+        <TopBarDockHost slot="actions" className="flex" />
         <TopbarMoreMenu
           items={overflowItems}
           headerRef={headerRef}

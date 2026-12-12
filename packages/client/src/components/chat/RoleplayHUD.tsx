@@ -63,6 +63,8 @@ import {
 } from "@marinara-engine/shared";
 import type { TrackerTemperatureUnit } from "../../stores/ui.store";
 import { useTranslation as useUiTranslation } from "react-i18next";
+import { usePersonaStatsFieldSettings } from "../../features/tracker-panel/hooks/use-persona-stats-field-settings";
+import { useTopBarDockHost } from "../layout/TopBarDock";
 
 const EMPTY_AGENT_TYPE_SET = new Set<string>();
 const MOBILE_WORLD_WINDOW_ID = "control:tracker-world";
@@ -153,6 +155,15 @@ export function useRoleplayTrackerState(chatId: string, enabledAgentTypes: Set<s
     presentCharacters: gameState?.presentCharacters ?? [],
     personaStatBars: gameState?.personaStats ?? [],
     personaStatus: playerStats?.status ?? "",
+    personaFields: {
+      personaPools: Array.isArray(gameState?.personaPools) ? gameState.personaPools : [],
+      onUpdatePersonaPools: (pools: CharacterStat[]) => patchField("personaPools", pools),
+      personaOutfit: playerStats?.personaOutfit ?? "",
+      onUpdatePersonaOutfit: (outfit: string) => patchPlayerStats("personaOutfit", outfit),
+      personaCustomFields: Array.isArray(playerStats?.personaCustomFields) ? playerStats.personaCustomFields : [],
+      onUpdatePersonaCustomFields: (fields: Array<{ name: string; value: string }>) =>
+        patchPlayerStats("personaCustomFields", fields),
+    },
     activeQuests: playerStats?.activeQuests ?? [],
     customTrackerFields: Array.isArray(playerStats?.customTrackerFields)
       ? playerStats.customTrackerFields.filter(isNamedTrackerRow)
@@ -204,6 +215,7 @@ export function RoleplayHUD({
     presentCharacters,
     personaStatBars,
     personaStatus,
+    personaFields,
     activeQuests,
     customTrackerFields,
     inventoryTrackerCurrencies,
@@ -293,6 +305,7 @@ export function RoleplayHUD({
                 personaStats={personaStatBars}
                 onUpdatePersonaStats={(bars) => patchField("personaStats", bars)}
                 personaStatus={personaStatus}
+                personaFields={personaFields}
                 onUpdatePersonaStatus={(status) => patchPlayerStats("status", status)}
                 characters={presentCharacters}
                 onUpdateCharacters={(chars) => patchField("presentCharacters", chars)}
@@ -429,6 +442,7 @@ function CombinedPlayerWidget({
   personaStats,
   onUpdatePersonaStats,
   personaStatus,
+  personaFields,
   onUpdatePersonaStatus,
   characters,
   onUpdateCharacters,
@@ -455,6 +469,7 @@ function CombinedPlayerWidget({
   personaStats: CharacterStat[];
   onUpdatePersonaStats: (bars: CharacterStat[]) => void;
   personaStatus: string;
+  personaFields: ReturnType<typeof useRoleplayTrackerState>["personaFields"];
   onUpdatePersonaStatus: (status: string) => void;
   characters: PresentCharacter[];
   onUpdateCharacters: (chars: PresentCharacter[]) => void;
@@ -487,6 +502,7 @@ function CombinedPlayerWidget({
         fallback={<DeferredHUDPanelFallback label={localizeUi("ui.chat.combinedplayerwidget.loadingTrackers")} />}
       >
         <CombinedPlayerPanel
+          {...personaFields}
           showPersona={showPersona}
           showCharacters={showCharacters}
           showQuests={showQuests}
@@ -529,6 +545,7 @@ function MobileTrackerWindow({
   banner,
   width,
   height,
+  dock,
   children,
 }: {
   id: string;
@@ -542,6 +559,8 @@ function MobileTrackerWindow({
   banner?: ReactNode;
   width: number;
   height: number;
+  /** Phones: the launcher sits in this top bar slot instead of floating (World State in the top bar). */
+  dock?: { host: HTMLElement | null; name: string };
   children: ReactNode;
 }) {
   const { t } = useUiTranslation();
@@ -555,7 +574,7 @@ function MobileTrackerWindow({
       headerControls={<TrackerStateEditorButton chatId={chatId} sectionId={stateEditorSection} />}
       presentation="sheet"
       sheetClassName={PHONE_SHEET_CLASS}
-      minimizable={{ icon, banner, label: title }}
+      minimizable={{ icon, banner, label: title, dock }}
       getDefaultLayout={(bounds, bubbleSize) =>
         getChatControlDefaultLayout(bounds, 0, { width, height }, 0, bubbleSize)
       }
@@ -583,7 +602,9 @@ export const TRACKER_MINIATURE_TILE = cn(
 );
 
 export function PersonaStatsMiniature({ bars }: { bars: CharacterStat[] }) {
-  if (bars.length === 0) return <BarChart3 size="0.875rem" className="max-md:h-3.5 max-md:w-3.5" />;
+  const { fieldsOn } = usePersonaStatsFieldSettings();
+  if (!fieldsOn.includes("stats") || bars.length === 0)
+    return <BarChart3 size="0.875rem" className="max-md:h-3.5 max-md:w-3.5" />;
   return (
     <div className="flex w-6 max-md:w-8 flex-col justify-center gap-0.5 max-md:gap-px shrink-0">
       {bars.map((bar) => {
@@ -767,6 +788,9 @@ function CombinedWorldWidget({
   const close = () => useFloatingWindowStore.getState().closeWindow(MOBILE_WORLD_WINDOW_ID);
   const world = { location, date, time, weather, temperature, worldCustomFields };
   const display = getWorldTrackerDisplay(world, trackerTemperatureUnit);
+  // Only rendered for the phone HUD, so the setting alone decides; TopBarDock hides the slot from 768px up.
+  const worldStateInTopBar = useUIStore((state) => state.worldStateInTopBar);
+  const dockHost = useTopBarDockHost("center", worldStateInTopBar);
 
   return (
     <MobileTrackerWindow
@@ -775,9 +799,13 @@ function CombinedWorldWidget({
       stateEditorSection="world-state"
       title={localizeUi("ui.panels.appearancesettings.worldState")}
       icon={<MapPin size="0.875rem" />}
-      banner={display.hasWorldState && <WorldStateBanner world={world} display={display} />}
+      // In the top bar it is always the full row, so the bar never shows a lone grey pin.
+      banner={
+        (display.hasWorldState || dockHost) && <WorldStateBanner world={world} display={display} full={!!dockHost} />
+      }
       width={288}
       height={400}
+      dock={dockHost ? { host: dockHost, name: "world-state" } : undefined}
     >
       <Suspense
         fallback={<DeferredHUDPanelFallback label={localizeUi("ui.chat.combinedworldwidget.loadingWorldState")} />}
@@ -811,19 +839,28 @@ function CombinedWorldWidget({
 }
 
 /** World State's banner on its minimized window's button: the miniature, with its values for screen readers. */
-export function WorldStateBanner({ world, display }: { world: WorldTrackerValues; display: WorldTrackerDisplay }) {
+export function WorldStateBanner({
+  world,
+  display,
+  full = false,
+}: {
+  world: WorldTrackerValues;
+  display: WorldTrackerDisplay;
+  /** The top bar's row: every icon even before World State has values, and a temperature that shrinks to fit. */
+  full?: boolean;
+}) {
   const values = [world.location, world.date, world.time, world.weather, world.temperature];
   return (
     <>
       <span aria-hidden="true" className="inline-flex items-center gap-1">
-        <WorldStateMiniature display={display} />
+        <WorldStateMiniature display={display} full={full} />
       </span>
       <span className="sr-only">{values.filter((value) => value.trim()).join(", ")}</span>
     </>
   );
 }
 
-export function WorldStateMiniature({ display }: { display: WorldTrackerDisplay }) {
+export function WorldStateMiniature({ display, full = false }: { display: WorldTrackerDisplay; full?: boolean }) {
   const { t } = useUiTranslation();
   const { world, hasWorldState, dateDisplay, timeDisplay, timeColor, weatherColor, weatherEmoji, temperatureDisplay } =
     display;
@@ -833,7 +870,7 @@ export function WorldStateMiniature({ display }: { display: WorldTrackerDisplay 
   const weather = world.weather.trim();
   const temperature = temperatureDisplay.compactLabel;
   // Each icon's hover text is its value; an empty field keeps the button's own hint.
-  return !hasWorldState ? (
+  return !hasWorldState && !full ? (
     <MapPin size="0.875rem" className="shrink-0 max-md:h-3.5 max-md:w-3.5" />
   ) : (
     <>
@@ -876,14 +913,18 @@ export function WorldStateMiniature({ display }: { display: WorldTrackerDisplay 
       </span>
 
       <span
-        className="inline-flex shrink-0 items-center gap-1"
+        className={cn("inline-flex items-center gap-1", full ? "min-w-0 shrink" : "shrink-0")}
         title={temperature ? t("ui.chat.worldstateminiature.temperature", { value: temperature }) : undefined}
       >
         <WorldThermometerIcon display={temperatureDisplay} variant="solid-bulb" className="h-4 w-[0.625rem] shrink-0" />
         {/* A number shows in the chosen unit; words are cut short so the bar fits a phone. */}
         {temperature && (
           <span
-            className="max-w-16 shrink-0 truncate text-[0.5rem] font-bold leading-normal md:max-w-20 md:text-[0.5625rem]"
+            className={cn(
+              "truncate text-[0.5rem] font-bold leading-normal md:text-[0.5625rem]",
+              "max-w-16 md:max-w-20",
+              full ? "min-w-0 shrink" : "shrink-0",
+            )}
             style={{ color: display.tempColor }}
           >
             {temperature}

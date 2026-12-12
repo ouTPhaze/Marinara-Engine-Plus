@@ -1,4 +1,5 @@
 import { roomAgentAllowed } from "../multiplayer/generation-policy.js";
+import { resolvePersonaStatBars } from "./persona-stat-bars.js";
 // ──────────────────────────────────────────────
 // Agent Executor — Single & Batched LLM execution
 // ──────────────────────────────────────────────
@@ -35,6 +36,7 @@ import {
   AGENT_RESULT_TYPE_VALUES,
   customAgentHasCapability,
   resolveTrackerWardrobeSettings,
+  DEFAULT_PERSONA_WARDROBE_INSTRUCTION,
   DEFAULT_AGENT_CONTEXT_SIZE,
   DEFAULT_AGENT_MAX_TOKENS,
   DEFAULT_CUSTOM_AGENT_CONTEXT_SOURCES,
@@ -47,6 +49,7 @@ import {
   publicAgentOutput,
   getDefaultAgentPrompt,
   removeCharacterTrackerFieldsFromPrompt,
+  resolvePersonaStatsFieldSettings,
   resolveCharacterTrackerFieldSettings,
   flattenAgentConditionalMacros,
   normalizeRpgStatPools,
@@ -95,10 +98,13 @@ import { formatImagePromptInstructions, formatOptionalVideoOffer } from "../gene
 import { isRecord } from "../../utils/large-json.js";
 import {
   buildAgentTrackerKeysLine,
+  characterHasLivePools,
   buildCommittedTrackerSummary,
   buildCurrentGameStateJson,
   compactCharacterTrackerHistoryForContext,
   omitCharacterTrackerFieldsFromPreviousOutput,
+  omitPersonaStatsFieldsFromPreviousOutput,
+  omitPersonaStatsFields,
   resolveAgentTrackerSections,
   trackerSectionsForAgents,
   trackerSectionsForAgentTypes,
@@ -108,7 +114,6 @@ import {
 // Kept exported from here: regressions and older callers import it from the executor.
 export { compactGameStateForAgentContext } from "./agent-tracker-context.js";
 
-const MAX_AGENT_CONTEXT_MESSAGES = 200;
 const EXPRESSION_AGENT_RECENT_CONTEXT_MESSAGES = 2;
 const EXPRESSION_AGENT_CONTEXT_CHAR_LIMIT = 1200;
 const EXPRESSION_AGENT_RESPONSE_CHAR_LIMIT = 6000;
@@ -252,12 +257,21 @@ function getDefaultPromptForAgent(config: Pick<AgentExecConfig, "type" | "settin
 /**
  * The template an agent is actually run with: its own, or its default when empty. A Character Tracker leaves out the
  * schema lines of the fields switched off in its settings, and asks for its default custom fields after it (#10266).
+ * Persona Stats leaves out its switched-off fields the same way (#10479).
  */
 export function effectiveAgentPromptTemplate(
   config: Pick<AgentExecConfig, "type" | "settings"> & { promptTemplate?: string | null },
 ): string {
   const template = config.promptTemplate || getDefaultPromptForAgent(config);
-  if (resolveAgentResultType(config) !== "character_tracker_update") return template;
+  const resultType = resolveAgentResultType(config);
+  if (resultType === "persona_stats_update") {
+    // The cut is generic over schema keys despite its name: it takes Persona Stats' keys as they are.
+    return removeCharacterTrackerFieldsFromPrompt(
+      template,
+      resolvePersonaStatsFieldSettings(config.settings).fieldsOff,
+    );
+  }
+  if (resultType !== "character_tracker_update") return template;
   const { fieldsOff, defaultCustomFields } = resolveCharacterTrackerFieldSettings(config.settings);
   const prompt = removeCharacterTrackerFieldsFromPrompt(template, fieldsOff);
   if (defaultCustomFields.length === 0) return prompt;
@@ -405,11 +419,15 @@ export function renderAgentPromptTemplate(
   return resolveMacros(withSettingMacros, buildAgentPromptMacroContext(context, options), { trimResult: false });
 }
 
+/**
+ * How many recent messages an agent reads. There is no upper limit (#10452): a size larger than the chat reads
+ * every message the chat itself sends. The clamp only keeps the count an exact integer.
+ */
 export function normalizeAgentContextSize(value: unknown, fallback = DEFAULT_AGENT_CONTEXT_SIZE): number {
   const parsed =
     typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : fallback;
   if (!Number.isFinite(parsed) || parsed < 1) return fallback;
-  return Math.max(1, Math.min(MAX_AGENT_CONTEXT_MESSAGES, Math.trunc(parsed)));
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(parsed));
 }
 
 function redactSensitiveValue(value: unknown): unknown {
@@ -925,13 +943,20 @@ async function runAgent(
   try {
     if (getAgentContextSources(config).previousOutput) {
       const raw = await context.loadPreviousOutput?.(config.id);
+      const resultType = resolveAgentResultType(config);
       const data =
-        resolveAgentResultType(config) === "character_tracker_update"
+        resultType === "character_tracker_update"
           ? omitCharacterTrackerFieldsFromPreviousOutput(
               raw,
               context.characterTrackerFieldsOff ?? resolveCharacterTrackerFieldSettings(config.settings).fieldsOff,
             )
-          : raw;
+          : resultType === "persona_stats_update"
+            ? omitPersonaStatsFieldsFromPreviousOutput(
+                raw,
+                context.personaStatsFieldSettings?.fieldsOff ??
+                  resolvePersonaStatsFieldSettings(config.settings).fieldsOff,
+              )
+            : raw;
       context = { ...context, previousOutput: { agentType: config.type, text: previousAgentOutputText(data) } };
     }
     const template = renderAgentPromptTemplate(effectiveAgentPromptTemplate(config), config.settings, context, {
@@ -1812,7 +1837,7 @@ function buildBatchSystemPrompt(
       trackerSections: trackerSectionsForAgents(configs),
       cyoaChoices: configs.some((config) => resolveAgentResultType(config) === "cyoa_choices"),
       changesBackgrounds: configs.some(agentChangesBackgrounds),
-      wardrobeOptions: configs.some(agentChangesOutfits),
+      wardrobeOptions: new Set<WardrobeTarget>(configs.flatMap((config) => agentWardrobeTarget(config) ?? [])),
     },
   );
 
@@ -1821,7 +1846,7 @@ function buildBatchSystemPrompt(
       role,
       parts.join("\n"),
       extras.rules,
-      buildLoreBlock(context, contextSources),
+      buildLoreBlock(context, contextSources, trackerSectionsForAgents(configs)),
       extras.data,
       extras.summary,
       extras.lorebook,
@@ -2355,7 +2380,7 @@ function buildStandardAgentMessages(config: AgentExecConfig, template: string, c
       trackerSections: resolveAgentTrackerSections(config),
       cyoaChoices: resolveAgentResultType(config) === "cyoa_choices",
       changesBackgrounds: agentChangesBackgrounds(config),
-      wardrobeOptions: agentChangesOutfits(config),
+      wardrobeOptions: new Set<WardrobeTarget>([config].flatMap((one) => agentWardrobeTarget(one) ?? [])),
     },
   );
   const turnContext = joinAgentPromptBlocks([
@@ -2375,7 +2400,7 @@ function buildStandardAgentMessages(config: AgentExecConfig, template: string, c
     ].join("\n"),
     extras.rules,
     buildCustomAgentCapabilityBlock(config, context),
-    buildLoreBlock(context, contextSources),
+    buildLoreBlock(context, contextSources, resolveAgentTrackerSections(config)),
     extras.data,
     extras.summary,
     extras.lorebook,
@@ -2397,14 +2422,6 @@ function buildStandardAgentMessages(config: AgentExecConfig, template: string, c
     includeImagePromptInstructions:
       config.type === "illustrator" || customAgentHasCapability(config.settings, "trigger_image_generation"),
   });
-}
-
-export function buildKnowledgeRetrievalAgentMessagesForTest(
-  config: AgentExecConfig,
-  template: string,
-  context: AgentContext,
-): ChatMessage[] {
-  return buildKnowledgeRetrievalAgentMessages(config, template, context);
 }
 
 function buildKnowledgeRetrievalAgentMessages(
@@ -2936,7 +2953,9 @@ export function appendAgentHistoryMessages(
         if (last.role === role) {
           messages[messages.length - 1] = { ...last, content: last.content + "\n\n" + content };
         } else {
-          messages.push({ role, content });
+          // Marked as history so a prompt larger than the model's window loses its oldest turns first. Unmarked,
+          // the context fit cut the agent's reply budget to its 128-token floor before dropping anything (#10452).
+          messages.push({ role, content, contextKind: "history" });
         }
       }
 
@@ -2953,7 +2972,7 @@ export function appendAgentHistoryMessages(
               content: `${lastAfterHistory.content}\n\n${trackerContext}`,
             };
           } else {
-            const trackerOnly: ChatMessage = { role: "user", content: trackerContext };
+            const trackerOnly: ChatMessage = { role: "user", content: trackerContext, contextKind: "history" };
             TRACKER_ONLY_HISTORY_MESSAGES.add(trackerOnly);
             messages.push(trackerOnly);
           }
@@ -3143,8 +3162,12 @@ export function formatAgentMainResponseForPrompt(context: AgentContext, preserve
 export function buildLoreBlock(
   context: AgentContext,
   sources: CustomAgentContextSources = ALL_AGENT_CONTEXT_SOURCES,
+  trackerSections: TrackerContextSections = new Set(),
 ): string {
   const parts: string[] = [];
+  // Card pool values leave the lore only when this agent's own game state carries them live.
+  const characterPoolsLive = sources.trackerData && trackerSections.has("characters");
+  const personaPoolsLive = !!context.personaPoolsLive && sources.trackerData && trackerSections.has("persona");
   parts.push(`<lore>`);
 
   // Public Face sends the name and that field only. An empty one sends the name alone, never the card.
@@ -3167,7 +3190,7 @@ export function buildLoreBlock(
         const pools = normalizeRpgStatPools(char.rpgStats);
         if (pools.length > 0) {
           parts.push(
-            `Configured RPG pools: ${pools.map((pool) => `${pool.name}: ${pool.value}/${pool.max}`).join(", ")}`,
+            `Configured RPG pools: ${pools.map((pool) => (characterPoolsLive && characterHasLivePools(context.liveCharacterPoolKeys, char.id, char.name) ? `${pool.name} (max ${pool.max})` : `${pool.name}: ${pool.value}/${pool.max}`)).join(", ")}`,
           );
         }
         if (Array.isArray(char.rpgStats.attributes) && char.rpgStats.attributes.length > 0) {
@@ -3197,10 +3220,13 @@ export function buildLoreBlock(
     if (context.persona.backstory) parts.push(`Backstory: ${context.persona.backstory}`);
     if (context.persona.appearance) parts.push(`Appearance: ${context.persona.appearance}`);
     if (context.persona.scenario) parts.push(`Scenario: ${context.persona.scenario}`);
-    if (context.persona.personaStats?.enabled && context.persona.personaStats.bars.length > 0) {
+    if (context.persona.personaStats?.enabled && !context.personaStatsFieldSettings?.fieldsOff.includes("stats")) {
       parts.push(`Configured persona stat bars:`);
-      for (const bar of context.persona.personaStats.bars) {
-        parts.push(`- ${bar.name}: ${bar.value}/${bar.max}`);
+      for (const definition of resolvePersonaStatBars(
+        context.gameState?.personaStats,
+        context.persona.personaStats.bars,
+      )) {
+        parts.push(`- ${definition.name} (max ${definition.max}, color ${definition.color})`);
       }
     }
     if (context.persona.rpgStats?.enabled) {
@@ -3210,7 +3236,9 @@ export function buildLoreBlock(
       if (pools.length > 0) {
         parts.push(`Pools:`);
         for (const pool of pools) {
-          parts.push(`- ${pool.name}: ${pool.value}/${pool.max}`);
+          parts.push(
+            personaPoolsLive ? `- ${pool.name} (max ${pool.max})` : `- ${pool.name}: ${pool.value}/${pool.max}`,
+          );
         }
       } else {
         parts.push(`- Max HP: ${rpg.hp.max}`);
@@ -3344,14 +3372,17 @@ function anyAgentProducesImagePrompt(configs: readonly AgentExecConfig[]): boole
  * that go into the system message after lore.
  */
 /**
- * A tracker with "Change outfits from the story" on (#10134): the built-in Character Tracker, or a custom agent that
- * returns Character Tracker results. The effect checks the edit-trackers capability again before it writes.
+ * Whose Wardrobe an agent may change from the story: a tracker with "Change outfits from the story" on (#10134) the
+ * chat characters', Persona Stats with it on the persona's (#10465). Built-in agents, or custom agents returning those
+ * results; the effect checks the edit-trackers capability again before it writes.
  */
-function agentChangesOutfits(config: Pick<AgentExecConfig, "type" | "settings">): boolean {
-  return (
-    resolveAgentResultType(config) === "character_tracker_update" &&
-    resolveTrackerWardrobeSettings(config.settings).enabled
-  );
+type WardrobeTarget = "characters" | "persona";
+
+function agentWardrobeTarget(config: Pick<AgentExecConfig, "type" | "settings">): WardrobeTarget | null {
+  const resultType = resolveAgentResultType(config);
+  if (resultType !== "character_tracker_update" && resultType !== "persona_stats_update") return null;
+  if (!resolveTrackerWardrobeSettings(config.settings).enabled) return null;
+  return resultType === "persona_stats_update" ? "persona" : "characters";
 }
 
 /** The chat characters whose cards have Wardrobe outfits or Forms; nothing to offer without one. */
@@ -3361,43 +3392,85 @@ function charactersWithOutfits(context: AgentContext) {
   );
 }
 
-/** The instruction appended to a tracker's own prompt, or "" when it doesn't change outfits or no card has one. */
-function trackerWardrobeInstruction(config: AgentExecConfig, context: AgentContext): string {
-  if (!agentChangesOutfits(config) || charactersWithOutfits(context).length === 0) return "";
-  return resolveTrackerWardrobeSettings(config.settings).instruction;
+/** The persona's Wardrobe, unless the persona is also a chat character: the Character Tracker owns that one. */
+function personaWardrobe(context: AgentContext) {
+  const wardrobe = context.persona?.wardrobe;
+  if (!wardrobe || context.characters.some((char) => char.id === wardrobe.id)) return null;
+  return wardrobe;
 }
 
-/** Each chat character's Wardrobe outfits and Forms and the ones this chat has on, for a tracker that changes them. */
-function buildWardrobeOptionsBlock(context: AgentContext): string {
-  const characters = charactersWithOutfits(context);
-  if (characters.length === 0) return "";
-  const parts = [`<wardrobe_options>`];
+/** The instruction appended to an agent's own prompt, or "" when it changes no outfits or there are none to offer. */
+function trackerWardrobeInstruction(config: AgentExecConfig, context: AgentContext): string {
+  const target = agentWardrobeTarget(config);
+  if (target === "characters" && charactersWithOutfits(context).length > 0) {
+    return resolveTrackerWardrobeSettings(config.settings).instruction;
+  }
+  if (target === "persona" && personaWardrobe(context)) {
+    return resolveTrackerWardrobeSettings(config.settings, DEFAULT_PERSONA_WARDROBE_INSTRUCTION).instruction;
+  }
+  return "";
+}
+
+/** One card's outfit and Form lines: what it wears and is now, then each choice. */
+function wardrobeOptionLines(
+  name: string,
+  wardrobe: {
+    outfits: readonly { id: string; name: string; description: string }[];
+    outfitId: string | null | undefined;
+    outfitIsDefault: boolean | undefined;
+    forms: readonly { id: string; name: string; description: string }[];
+    formId: string | null | undefined;
+  },
+): string[] {
+  const lines: string[] = [];
   const list = (choices: readonly { name: string; description: string }[]) => {
     for (const choice of choices) {
-      parts.push(`- ${escapeXml(choice.name)}${choice.description ? `: ${escapeXml(choice.description)}` : ""}`);
+      lines.push(`- ${escapeXml(choice.name)}${choice.description ? `: ${escapeXml(choice.description)}` : ""}`);
     }
   };
-  for (const char of characters) {
-    const name = escapeXml(char.name);
-    const outfits = char.wardrobeOutfits ?? [];
-    if (outfits.length > 0) {
-      const worn = outfits.find((outfit) => outfit.id === char.wardrobeOutfitId);
-      // A soft default (#10170) is their usual clothing: worn until the story changes it.
-      const wornLabel = worn
-        ? `${escapeXml(worn.name)}${char.wardrobeOutfitIsDefault ? " (their default, unless the story changed it)" : ""}`
-        : "none of these (the clothing in their card)";
-      parts.push(`${name} wears: ${wornLabel}`);
-      list(outfits);
-    }
-    const forms = char.wardrobeForms ?? [];
-    if (forms.length > 0) {
-      const current = forms.find((form) => form.id === char.wardrobeFormId);
-      parts.push(`${name}'s form: ${current ? escapeXml(current.name) : "none (their usual self)"}`);
-      list(forms);
+  if (wardrobe.outfits.length > 0) {
+    const worn = wardrobe.outfits.find((outfit) => outfit.id === wardrobe.outfitId);
+    // A soft default (#10170) is their usual clothing: worn until the story changes it.
+    const wornLabel = worn
+      ? `${escapeXml(worn.name)}${wardrobe.outfitIsDefault ? " (their default, unless the story changed it)" : ""}`
+      : "none of these (the clothing in their card)";
+    lines.push(`${name} wears: ${wornLabel}`);
+    list(wardrobe.outfits);
+  }
+  if (wardrobe.forms.length > 0) {
+    const current = wardrobe.forms.find((form) => form.id === wardrobe.formId);
+    lines.push(`${name}'s form: ${current ? escapeXml(current.name) : "none (their usual self)"}`);
+    list(wardrobe.forms);
+  }
+  return lines;
+}
+
+/**
+ * The outfits and Forms an agent in the request may change, and the ones this chat has on: the chat characters' for a
+ * tracker, the persona's for Persona Stats. One block, so a batch with both agents lists both.
+ */
+function buildWardrobeOptionsBlock(context: AgentContext, targets: ReadonlySet<WardrobeTarget>): string {
+  const parts: string[] = [];
+  if (targets.has("characters")) {
+    for (const char of charactersWithOutfits(context)) {
+      parts.push(
+        ...wardrobeOptionLines(escapeXml(char.name), {
+          outfits: char.wardrobeOutfits ?? [],
+          outfitId: char.wardrobeOutfitId,
+          outfitIsDefault: char.wardrobeOutfitIsDefault,
+          forms: char.wardrobeForms ?? [],
+          formId: char.wardrobeFormId,
+        }),
+      );
     }
   }
-  parts.push(`</wardrobe_options>`);
-  return parts.join("\n");
+  const persona = targets.has("persona") ? personaWardrobe(context) : null;
+  if (persona && context.persona) {
+    parts.push(`The user's persona is ${escapeXml(context.persona.name)}.`);
+    parts.push(...wardrobeOptionLines(escapeXml(context.persona.name), persona));
+  }
+  if (parts.length === 0) return "";
+  return [`<wardrobe_options>`, ...parts, `</wardrobe_options>`].join("\n");
 }
 
 /** A custom agent allowed to change backgrounds sees the same list and rules as the Background agent. */
@@ -3471,8 +3544,8 @@ function buildAgentExtras(
     cyoaChoices?: boolean;
     /** Whether an agent in the request picks backgrounds (Background, or a custom agent allowed to). */
     changesBackgrounds?: boolean;
-    /** Whether an agent in the request may change Wardrobe outfits (#10134). */
-    wardrobeOptions?: boolean;
+    /** Whose Wardrobe outfits an agent in the request may change (#10134, #10465). */
+    wardrobeOptions?: ReadonlySet<WardrobeTarget>;
   } = {},
 ): AgentExtraSections {
   // Each block goes where its kind belongs in the agent prompt (#10162): rules with the instructions,
@@ -3551,8 +3624,15 @@ function buildAgentExtras(
     data.push(formatBeholderRequestContext(context.memory._beholderState, context.persona?.name ?? "User"));
   }
 
+  const personaBars = context.persona?.personaStats;
+  const trackerStateWithBars = personaBars?.enabled
+    ? { ...context.gameState, personaStats: resolvePersonaStatBars(context.gameState?.personaStats, personaBars.bars) }
+    : context.gameState;
+  const trackerState = context.personaStatsFieldSettings
+    ? omitPersonaStatsFields(trackerStateWithBars, context.personaStatsFieldSettings, true)
+    : trackerStateWithBars;
   const currentGameState = sources.trackerData
-    ? buildCurrentGameStateJson(context.gameState, options.trackerSections ?? trackerSectionsForAgentTypes(agentTypes))
+    ? buildCurrentGameStateJson(trackerState, options.trackerSections ?? trackerSectionsForAgentTypes(agentTypes))
     : null;
   if (currentGameState) {
     turn.push(`<current_game_state>`);
@@ -3619,8 +3699,8 @@ function buildAgentExtras(
     turn.push(`</character_tracker_history>`);
   }
 
-  if (options.wardrobeOptions) {
-    const wardrobeOptions = buildWardrobeOptionsBlock(context);
+  if (options.wardrobeOptions?.size) {
+    const wardrobeOptions = buildWardrobeOptionsBlock(context, options.wardrobeOptions);
     if (wardrobeOptions) data.push(wardrobeOptions);
   }
 
@@ -4039,6 +4119,7 @@ function sanitizeTextAgentResponse(text: string): string {
 
 /** Tracker results with one row group, mapped to the key a root-level envelope belongs under. */
 const SINGLE_GROUP_TRACKER_KEYS: Partial<Record<AgentResultType, string>> = {
+  persona_stats_update: "stats",
   custom_tracker_update: "fields",
   character_tracker_update: "presentCharacters",
 };
@@ -4132,7 +4213,7 @@ function parseAgentResponse(
         }
       }
       let data = config.type === "cyoa" ? normalizeCyoaChoiceOutput(parsedData) : parsedData;
-      // Custom Tracker and Character Tracker each have one row group; tolerate
+      // Single-group trackers tolerate
       // the incremental envelope at the root as well as under its key, then use
       // the usual merge/lock path (#7208).
       const rowsKey = SINGLE_GROUP_TRACKER_KEYS[resultType];

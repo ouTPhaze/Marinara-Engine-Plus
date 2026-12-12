@@ -19,10 +19,7 @@ import {
   Link,
   RefreshCw,
   Upload,
-  BadgeDollarSign,
   ListFilter,
-  Folder,
-  Layers,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -39,11 +36,11 @@ import {
   useConnections,
   useDeleteConnection,
   useMoveConnection,
-  useOutsideReads,
   useLocalServers,
   type CachedCatalogFacts,
 } from "../../hooks/use-connections";
 import { useConnectionAccounts, useFeatureModels } from "../../hooks/use-connection-accounts";
+import { useConnectionViewItems } from "../../hooks/use-connection-view-items";
 import { starAnchorOf, useHiddenModelIds, useModelStar } from "../../hooks/use-model-star";
 import { useDeviceSetup, type DeviceItem } from "../../hooks/use-device-setup";
 import { useBackDismiss } from "../../hooks/use-back-dismiss";
@@ -103,6 +100,7 @@ import { useChatModelPick } from "../connections/ConnectionSwitcherBody";
 import { PanelSection } from "../ui/PanelSection";
 import { LibraryToolbar, SegmentedButtons } from "../ui/LibraryToolbar";
 import { SelectionActionBar } from "../ui/SelectionActionBar";
+import { ImportExportModal } from "../modals/ImportExportModal";
 import { Checkbox } from "../ui/Checkbox";
 import { PictureMenu } from "../connections/PictureMenu";
 import { MoveConnectionDialog } from "../connections/MoveConnectionDialog";
@@ -200,9 +198,7 @@ export function ConnectionsPanel() {
   const collapsedConnections = useUIStore((s) => s.connectionsCollapsed);
   const accountManualOrder = useUIStore((s) => s.libraryManualOrders?.connection);
   const toggleConnectionCollapsed = useUIStore((s) => s.toggleConnectionCollapsed);
-  const showCostBadges = useUIStore((s) => s.showCostBadges);
-  const setShowCostBadges = useUIStore((s) => s.setShowCostBadges);
-  const outsideReads = useOutsideReads();
+  const viewItems = useConnectionViewItems();
   const byFolder = useUIStore((s) => s.connectionsGroupBy) === "folder";
   const setGroupBy = useUIStore((s) => s.setConnectionsGroupBy);
   const { data: folders } = useConnectionFolders();
@@ -226,6 +222,7 @@ export function ConnectionsPanel() {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [importExportOpen, setImportExportOpen] = useState(false);
   const selectionSessionRef = useRef(0);
   const [selected, setSelected] = useState<string | null>(null);
   const [wide, setWide] = useState(false);
@@ -746,7 +743,10 @@ export function ConnectionsPanel() {
     }
   }, [bulkBusy, connectionsList, deleteConnection, exitSelectionMode, selectedIds, t]);
 
-  const exportConnections = async (connectionsToExport: ConnectionRowData[]) => {
+  const exportConnections = async (
+    connectionsToExport: ConnectionRowData[],
+    options?: { includeUnreferencedAccounts?: boolean },
+  ) => {
     if (connectionsToExport.length === 0) return;
 
     const confirmed = await showConfirmDialog({
@@ -757,9 +757,16 @@ export function ConnectionsPanel() {
     });
     if (!confirmed) return;
 
+    const selectedAccountIds = new Set(
+      connectionsToExport.map((row) => row.accountId).filter((id): id is string => Boolean(id)),
+    );
+    const accountsToExport = options?.includeUnreferencedAccounts
+      ? (accounts ?? [])
+      : (accounts ?? []).filter((account) => selectedAccountIds.has(account.id));
+
     const envelope = createConnectionExportEnvelope(
       connectionsToExport as ConnectionTransferRow[],
-      accounts ?? [],
+      accountsToExport,
       featureModels ?? {},
     );
     const saveStatus =
@@ -1262,9 +1269,10 @@ export function ConnectionsPanel() {
         onClick: () => openModal("create-connection"),
       }}
       importAction={{
-        label: t("ui.panels.connectionspanel.importConnection"),
-        title: t("ui.panels.connectionspanel.importConnection"),
-        onClick: () => openModal("import-connection"),
+        label: t("ui.modals.importExport.connectionsTitle"),
+        title: t("ui.modals.importExport.connectionsTitle"),
+        unified: true,
+        onClick: () => setImportExportOpen(true),
       }}
       select={{
         active: selectionMode,
@@ -1300,7 +1308,7 @@ export function ConnectionsPanel() {
             label: t("connections.list.exportAll"),
             icon: <Upload size="0.75rem" />,
             disabled: connectionsList.length === 0,
-            onSelect: () => void exportConnections(connectionsList),
+            onSelect: () => void exportConnections(connectionsList, { includeUnreferencedAccounts: true }),
           },
           {
             label: t("connections.list.foldAll"),
@@ -1318,20 +1326,7 @@ export function ConnectionsPanel() {
               for (const id of foldIds) if (collapsedConnections.includes(id)) toggleConnectionCollapsed(id);
             },
           },
-          {
-            label: t("connections.folders.groupByConnection"),
-            icon: <Layers size="0.75rem" />,
-            toggle: true,
-            checked: !byFolder,
-            onSelect: () => setGroupBy("connection"),
-          },
-          {
-            label: t("connections.folders.groupByFolder"),
-            icon: <Folder size="0.75rem" />,
-            toggle: true,
-            checked: byFolder,
-            onSelect: () => setGroupBy("folder"),
-          },
+          ...viewItems.groupBy,
           ...(needsAttention || anyNotReady
             ? [
                 {
@@ -1343,25 +1338,7 @@ export function ConnectionsPanel() {
                 },
               ]
             : []),
-          {
-            label: t("connections.list.showCostBadges"),
-            icon: <BadgeDollarSign size="0.75rem" />,
-            toggle: true,
-            checked: showCostBadges,
-            onSelect: () => setShowCostBadges(!showCostBadges),
-          },
-          // One switch for NanoGPT plan badges, prices and balances; turning it on asks first.
-          ...(outsideReads.value !== undefined
-            ? [
-                {
-                  label: t("connections.outsideReads.toggle"),
-                  icon: <BadgeDollarSign size="0.75rem" />,
-                  toggle: true,
-                  checked: outsideReads.value === "on",
-                  onSelect: () => (outsideReads.value === "on" ? outsideReads.turnOff() : void outsideReads.ask()),
-                },
-              ]
-            : []),
+          ...viewItems.badges,
         ],
       }}
     />
@@ -1473,6 +1450,14 @@ export function ConnectionsPanel() {
         <SelectionActionBar
           placement="panel"
           selectedCount={selectedRows.length}
+          allSelected={selectableRows.length > 0 && selectableRows.every((row) => selectedIds.has(row.id))}
+          onToggleSelectAll={() => {
+            if (selectableRows.length > 0 && selectableRows.every((row) => selectedIds.has(row.id))) {
+              setSelectedIds(new Set());
+            } else {
+              setSelectedIds(new Set(selectableRows.map((row) => row.id)));
+            }
+          }}
           extraAction={
             <button
               type="button"
@@ -1487,10 +1472,30 @@ export function ConnectionsPanel() {
           }
           onExport={() => void exportConnections(selectedRows)}
           onDelete={() => void deleteSelectedRows()}
+          onDone={exitSelectionMode}
           exporting={bulkBusy}
+          busy={bulkBusy}
           deleteDisabled={bulkBusy}
         />
       )}
+      <ImportExportModal
+        open={importExportOpen}
+        onClose={() => setImportExportOpen(false)}
+        title={t("ui.modals.importExport.connectionsTitle")}
+        importDescription={t("ui.modals.importExport.connectionsImportDescription")}
+        exportDescription={t("ui.modals.importExport.connectionsExportDescription")}
+        items={connectionsList.map((row) => ({
+          id: row.id,
+          name: String(row.name || row.model || row.provider || row.id),
+          subtitle: row.provider ? String(row.provider) : undefined,
+        }))}
+        onImport={() => openModal("import-connection")}
+        onExport={(ids) => {
+          const idSet = new Set(ids);
+          void exportConnections(connectionsList.filter((row) => idSet.has(row.id)));
+        }}
+        exporting={bulkBusy}
+      />
       {chooseFolder.dialog}
       {pictureMenu && (
         <PictureMenu

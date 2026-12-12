@@ -35,9 +35,9 @@ import { migrateGenerativeAudioConnections } from "./services/connections/genera
 import { migrateTripoConnectionsToApiKey } from "./services/avatars/generation/tripo-key.js";
 import { migrateLegacyDefaultAgentPrompts } from "./services/agents/default-prompt-migration.js";
 import { APP_VERSION, resetTurnGameRegistry } from "@marinara-engine/shared";
-import { existsSync } from "fs";
-import { join, resolve, dirname } from "path";
-import { fileURLToPath } from "url";
+import { existsSync } from "node:fs";
+import { join, resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getBuildCommit, getBuildLabel } from "./config/build-info.js";
 import { buildStorageHealthSection } from "./lib/runtime-diagnostics.js";
 import {
@@ -255,7 +255,6 @@ export async function buildApp(https?: { cert: Buffer; key: Buffer }) {
     app.log.warn(error, "Starring saved models did not complete; it will retry next startup");
   }
   await startup.phase("seed.regex", () => seedDefaultRegexScripts(db));
-  await startup.phase("migrate.agent-prompts", () => migrateLegacyDefaultAgentPrompts(db));
   await startup.phase("migrate.extended-descriptions", () => migrateCharacterExtendedDescriptionsToLorebooks(db));
   try {
     const removedFolderIds = await startup.phase("migrate.lorebook-folder-references", () =>
@@ -410,6 +409,7 @@ export async function buildApp(https?: { cert: Buffer; key: Buffer }) {
   // functional readiness. Packages without a server entrypoint remain available
   // as soon as their verified files are installed.
   await startup.phase("capabilities.agents", () => initializeCapabilityAgentRegistry());
+  await startup.phase("migrate.agent-prompts", () => migrateLegacyDefaultAgentPrompts(db));
 
   // ── Server-side autonomous conversation scheduler ──
   startServerAutonomousScheduler(
