@@ -306,6 +306,7 @@ export const CHAT_PROFILE_FOLLOWER_SYNC_KEYS: readonly string[] = [
   "agentWriteApprovalRequired", // Review agent changes before they are saved
   "attachSummariesToAgents", // Give agents the chat summary
   "attachLorebooksToTrackers", // Give trackers the lorebooks
+  "advancedHtmlFeatures", // Plus patch: Advanced HTML feature switches
   "manualTrackers", // Trackers run only when asked
   "manualTrackerAgentTypes", // Which trackers run only when asked
   "illustratorImageConnectionId", // Illustrator: image connection

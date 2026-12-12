@@ -1,12 +1,14 @@
+import { ADVANCED_HTML_FEATURES_SETTING, readAdvancedHtmlFeatureToggles } from "@marinara-engine/shared";
 import type { ResolvedAgent } from "../agents/agent-pipeline.js";
 
 export const PROSE_GUARDIAN_PENDING_MESSAGE = "Prose Guardian is working!";
 export const CONTINUITY_PENDING_MESSAGE = "Continuity Checker is working!";
 export const HTML_PENDING_MESSAGE = "Immersive HTML is working!";
+export const ADVANCED_HTML_PENDING_MESSAGE = "Advanced HTML is working!";
 export const TEXT_REWRITE_PENDING_MESSAGE = "Rewrite agents are working!";
 const LEGACY_PROSE_GUARDIAN_PROMPT_PREFIX =
   "Study the last few assistant messages and produce concrete, actionable writing directives";
-const REWRITE_AGENT_TYPES = new Set(["prose-guardian", "continuity", "html"]);
+const REWRITE_AGENT_TYPES = new Set(["prose-guardian", "continuity", "html", "advanced-html"]);
 
 function readString(value: unknown): string | null {
   return typeof value === "string" ? value : null;
@@ -67,6 +69,19 @@ export function applyImmersiveHtmlChatSettings(
   };
 }
 
+/** Plus patch: Advanced HTML reads its feature switches from chat metadata. */
+export function applyAdvancedHtmlChatSettings(
+  settings: Record<string, unknown>,
+  chatMetadata: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  return {
+    ...settings,
+    holdForRewrite: readSharedHoldForRewrite(settings, chatMetadata),
+    resultType: "text_rewrite",
+    [ADVANCED_HTML_FEATURES_SETTING]: readAdvancedHtmlFeatureToggles(chatMetadata?.advancedHtmlFeatures),
+  };
+}
+
 export function applyTextRewriteAgentChatSettings(
   agentType: string,
   settings: Record<string, unknown>,
@@ -75,6 +90,7 @@ export function applyTextRewriteAgentChatSettings(
   if (agentType === "prose-guardian") return applyProseGuardianChatSettings(settings, chatMetadata);
   if (agentType === "continuity") return applyContinuityCheckerChatSettings(settings, chatMetadata);
   if (agentType === "html") return applyImmersiveHtmlChatSettings(settings, chatMetadata);
+  if (agentType === "advanced-html") return applyAdvancedHtmlChatSettings(settings, chatMetadata);
   return settings;
 }
 
@@ -106,6 +122,9 @@ export function getTextRewritePendingState(agents: ResolvedAgent[]): { agentType
   if (heldTypes.has("html")) {
     return { agentType: "html", message: HTML_PENDING_MESSAGE };
   }
+  if (heldTypes.has("advanced-html")) {
+    return { agentType: "advanced-html", message: ADVANCED_HTML_PENDING_MESSAGE };
+  }
   return { agentType: "prose-guardian", message: PROSE_GUARDIAN_PENDING_MESSAGE };
 }
 
@@ -127,6 +146,8 @@ function getRewritePromptLabel(agentType: string): string {
       return "continuity_editor";
     case "html":
       return "immersive_html_editor";
+    case "advanced-html":
+      return "advanced_html_editor";
     default:
       return "rewrite_editor";
   }

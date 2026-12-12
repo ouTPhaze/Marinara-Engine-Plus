@@ -64,7 +64,7 @@ export const AGENT_COST_HIGH_TOKENS = 4000;
  * in this set.
  */
 const NO_EXTRA_CALL_AGENT_TYPES = new Set<string>();
-const BUILT_IN_REWRITE_AGENT_TYPES = new Set(["prose-guardian", "continuity", "html"]);
+const BUILT_IN_REWRITE_AGENT_TYPES = new Set(["prose-guardian", "continuity", "html", "advanced-html"]);
 
 function getAgentCostLane(agent: AgentCostInput): "rewrite" | "standard" {
   return agent.resultType === "text_rewrite" || BUILT_IN_REWRITE_AGENT_TYPES.has(agent.type) ? "rewrite" : "standard";

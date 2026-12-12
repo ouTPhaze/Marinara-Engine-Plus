@@ -33,6 +33,12 @@ export const BUILT_IN_AGENT_CARDS = [
     description: "Adds HTML/CSS/JS visual effects to AI messages.",
   },
   {
+    // Plus patch
+    id: "advanced-html",
+    name: "Advanced HTML",
+    description: "Turns letters, texts, screens, voices and key moments into rich animated HTML.",
+  },
+  {
     id: "knowledge-retrieval",
     name: "Knowledge Retrieval",
     description: "Finds facts in your lorebooks and files that matter for the current scene.",

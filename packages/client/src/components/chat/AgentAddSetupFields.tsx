@@ -391,7 +391,7 @@ export function applyAgentAddSetupToAgentSettings(
     next.prefer = setup.proseGuardianPrefer.trim();
     next.holdForRewrite = setup.holdForRewrite;
   }
-  if (agentId === "continuity" || agentId === "html") {
+  if (agentId === "continuity" || agentId === "html" || agentId === "advanced-html") {
     next.holdForRewrite = setup.holdForRewrite;
   }
   if (agentId === "knowledge-retrieval" || agentId === "knowledge-router") {
@@ -472,7 +472,8 @@ export function buildAgentAddMetadataPatch(
     patch.proseGuardianStyleInstructions = setup.proseGuardianPrefer.trim();
     patch.proseGuardianHoldForRewrite = setup.holdForRewrite;
   }
-  if (agentId === "continuity" || agentId === "html") patch.proseGuardianHoldForRewrite = setup.holdForRewrite;
+  if (agentId === "continuity" || agentId === "html" || agentId === "advanced-html")
+    patch.proseGuardianHoldForRewrite = setup.holdForRewrite;
   if (agentId === "knowledge-retrieval" || agentId === "knowledge-router") {
     const currentSources = isRecord(metadata.knowledgeAgentSources) ? metadata.knowledgeAgentSources : {};
     patch.knowledgeAgentSources = {
@@ -1567,6 +1568,7 @@ export function AgentAddSetupFields({
     agentId === "prose-guardian" ||
     agentId === "continuity" ||
     agentId === "html" ||
+    agentId === "advanced-html" ||
     agentId === "lorebook-keeper" ||
     knowledgeAgentType ||
     agentId === "illustrator" ||
@@ -1681,7 +1683,10 @@ export function AgentAddSetupFields({
         </div>
       )}
 
-      {(agentId === "prose-guardian" || agentId === "continuity" || agentId === "html") && (
+      {(agentId === "prose-guardian" ||
+        agentId === "continuity" ||
+        agentId === "html" ||
+        agentId === "advanced-html") && (
         <SetupToggle
           label={localizeUi("ui.chat.agentaddsetupfields.holdMessageUntilRewrite")}
           description={

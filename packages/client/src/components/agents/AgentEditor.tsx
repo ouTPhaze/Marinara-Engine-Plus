@@ -1431,7 +1431,11 @@ export function AgentEditor() {
   // Continuity Checker agent — shares the rewrite reveal timing control.
   const isContinuityAgent = agentDetailId === "continuity" || dbConfig?.type === "continuity";
   // Immersive HTML agent — shares the rewrite reveal timing control.
-  const isHtmlAgent = agentDetailId === "html" || dbConfig?.type === "html";
+  const isHtmlAgent =
+    agentDetailId === "html" ||
+    dbConfig?.type === "html" ||
+    agentDetailId === "advanced-html" ||
+    dbConfig?.type === "advanced-html";
   // The fixed rules of the server's shouldRunAgentIndividually: these agents never share a request.
   // Built-in rewrite agents still join the combined editor request, so their switch always works.
   const alwaysRunsAlone =

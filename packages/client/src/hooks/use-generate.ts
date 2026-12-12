@@ -2742,7 +2742,10 @@ export function useGenerate() {
                 const rewrittenText = normalizeLineBreakSpacing(rw.editedText);
                 const builtInRewriteApplied =
                   rw.rewriteApplied === true &&
-                  (rw.agentType === "prose-guardian" || rw.agentType === "continuity" || rw.agentType === "html") &&
+                  (rw.agentType === "prose-guardian" ||
+                    rw.agentType === "continuity" ||
+                    rw.agentType === "html" ||
+                    rw.agentType === "advanced-html") &&
                   typeof rw.originalText === "string";
                 const rewriteOriginalText = builtInRewriteApplied ? (rw.originalText ?? null) : null;
                 // An earlier part of a split reply (#7481) is already in the chat, so its rewrite updates that row.
@@ -2926,6 +2929,7 @@ export function useGenerate() {
                 (pendingPostProcessingAgentType === "prose-guardian" ||
                   pendingPostProcessingAgentType === "continuity" ||
                   pendingPostProcessingAgentType === "html" ||
+                  pendingPostProcessingAgentType === "advanced-html" ||
                   pendingPostProcessingAgentType === "text-rewrite")
               ) {
                 const heldExtra = { ...savedExtra };

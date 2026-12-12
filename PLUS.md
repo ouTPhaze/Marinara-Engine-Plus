@@ -48,3 +48,17 @@ Code: every change is gated on `isUnleashedEnabled()` (`packages/server/src/conf
 `personal-extension-storage.service.ts`, `mari-db.service.ts`, `workspace-agent.service.ts`.
 
 **Risk:** with this on, anything Mari or an extension writes runs with full access to the Marinara page and API. Don't import random extensions while it's on.
+
+## Advanced HTML agent
+New Roleplay misc agent `advanced-html`, registered in code (not a downloaded package) in
+`server/src/services/capability-packages/capability-agent-registry.service.ts`.
+- Definition, feature list, default prompt and prompt builder: `packages/shared/src/plus/advanced-html.ts`.
+- Per-chat feature switches live in chat metadata `advancedHtmlFeatures` (feature id -> bool; missing ids use defaults),
+  shown in its card in Chat Settings -> Agents (`client/.../agents/AdvancedHtmlSettings.tsx`).
+- The server copies the switches into the agent's settings (`applyAdvancedHtmlChatSettings` in
+  `prose-guardian-settings.ts`); `resolveAgentPromptTemplate` (shared `types/agent.ts`) appends the
+  `<advanced_html_features>` block, so generation, retries and cost estimates all see it.
+- Joins the built-in rewrite pipeline next to Prose Guardian / Continuity / Immersive HTML (shared hold-for-rewrite,
+  merged editor request, held message + show-original in `use-generate.ts`).
+- Message HTML limits it is written for: no JS, SVG, CSS `content:`, external fonts/URLs or `!important`;
+  `<style>` + `@keyframes` and `<details>` work.

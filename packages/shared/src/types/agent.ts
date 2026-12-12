@@ -3,6 +3,7 @@
 // ──────────────────────────────────────────────
 
 import { BUILT_IN_AGENT_MANIFESTS, replaceBuiltInAgentManifestRegistry } from "../features/agents/agent-registry.js";
+import { appendAdvancedHtmlFeatureBlock } from "../plus/advanced-html.js";
 import type { BuiltInAgentManifest } from "../features/agents/agent-manifest.types.js";
 import type { AgentToolConfig, ToolDefinition } from "../features/function-calls/tool-definitions.js";
 import { AVATAR_2D_AGENT_ID, AVATAR_PROMPT_TEMPLATE_SETTINGS_KEY } from "./avatars.js";
@@ -247,6 +248,16 @@ export function normalizeAgentPromptTemplateSelectionMap(value: unknown): Record
 }
 
 export function resolveAgentPromptTemplate(input: {
+  promptTemplate?: string | null;
+  fallbackPromptTemplate?: string | null;
+  settings?: unknown;
+  selectedPromptTemplateId?: string | null;
+}): string {
+  // Plus patch: Advanced HTML appends this chat's feature switches.
+  return appendAdvancedHtmlFeatureBlock(resolveAgentPromptTemplateBase(input), input.settings);
+}
+
+function resolveAgentPromptTemplateBase(input: {
   promptTemplate?: string | null;
   fallbackPromptTemplate?: string | null;
   settings?: unknown;

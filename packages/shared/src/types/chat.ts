@@ -618,6 +618,8 @@ export interface ChatMetadata {
   proseGuardianStyleInstructions?: string | null;
   /** Shared Prose Guardian / Continuity Checker toggle. When true/omitted, hide the raw response until rewriting finishes. */
   proseGuardianHoldForRewrite?: boolean;
+  /** Plus patch: Advanced HTML per-chat feature switches (feature id → on). Missing ids use the feature default. */
+  advancedHtmlFeatures?: Record<string, boolean>;
   /** When true, tracker agents only run when the user manually triggers them (not after every generation) */
   manualTrackers?: boolean;
   /** When true, Roleplay tracker agents receive lorebook entries activated for the main generation. */

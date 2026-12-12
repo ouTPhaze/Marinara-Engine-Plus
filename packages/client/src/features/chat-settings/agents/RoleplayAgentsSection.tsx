@@ -46,6 +46,7 @@ import { ExpressionSpriteSettings } from "./ExpressionSpriteSettings";
 import { ROLEPLAY_SPOTIFY_KEYS, SpotifySourceSettings } from "./SpotifySourceSettings";
 import { HelpTooltip } from "../../../components/ui/HelpTooltip";
 import { HoldForRewriteToggle } from "./HoldForRewriteToggle";
+import { AdvancedHtmlSettings } from "./AdvancedHtmlSettings";
 import { KnowledgeAgentSettingsCard } from "./KnowledgeAgentSettingsCard";
 import { LorebookKeeperSettings } from "./LorebookKeeperSettings";
 import { Select } from "../../../components/ui/Select";
@@ -575,6 +576,30 @@ export function RoleplayAgentsSection({
                   onToggle={() =>
                     commitProseGuardianSettings({ proseGuardianHoldForRewrite: !proseGuardianHoldForRewrite })
                   }
+                />
+              </AgentSettingsCard>
+            )}
+
+            {/* Plus patch: Advanced HTML */}
+            {metadata.enableAgents && builtInAgentCards["advanced-html"].active && (
+              <AgentSettingsCard
+                id={getAgentSettingsMenuId(chat.id, "advanced-html")}
+                icon={renderRoleplayAgentMenuIcon("advanced-html")}
+                title={builtInAgentCards["advanced-html"].name}
+                description={builtInAgentCards["advanced-html"].description}
+                order={getRoleplayAgentSettingsOrder("advanced-html")}
+                onRemove={getRoleplayAgentMenuRemoveHandler("advanced-html", builtInAgentCards["advanced-html"].name)}
+              >
+                {renderAgentLorebookAttachment("advanced-html")}
+                <HoldForRewriteToggle
+                  enabled={proseGuardianHoldForRewrite}
+                  onToggle={() =>
+                    commitProseGuardianSettings({ proseGuardianHoldForRewrite: !proseGuardianHoldForRewrite })
+                  }
+                />
+                <AdvancedHtmlSettings
+                  value={metadata.advancedHtmlFeatures}
+                  onChange={(next) => updateMeta.mutate({ id: chat.id, advancedHtmlFeatures: next })}
                 />
               </AgentSettingsCard>
             )}
