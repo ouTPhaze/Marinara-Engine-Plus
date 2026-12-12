@@ -601,7 +601,14 @@ function buildRoleplayVideoSettingLine(chat: ChatRow, meta: Record<string, unkno
   return setting.length ? setting.join("; ") : "Current roleplay scene";
 }
 
-export function createResponseAbortSignal(reply: FastifyReply, timeoutMs: number, label: string): AbortSignal {
+export function createResponseAbortSignal(
+  reply: FastifyReply,
+  timeoutMs: number,
+  label: string,
+  // Plus patch: finish and save even when the browser drops the connection (tab switch, flaky network),
+  // so the result shows up on the next refresh instead of being thrown away. The timeout still applies.
+  options: { keepRunningAfterDisconnect?: boolean } = {},
+): AbortSignal {
   const controller = new AbortController();
   let finished = false;
   const timeout = setTimeout(() => {
@@ -621,6 +628,11 @@ export function createResponseAbortSignal(reply: FastifyReply, timeoutMs: number
     cleanup();
   };
   const onClose = () => {
+    if (options.keepRunningAfterDisconnect) {
+      if (!finished) logger.info("[plus] %s: client disconnected, finishing in the background", label);
+      reply.raw.off("close", onClose);
+      return;
+    }
     if (!finished && !controller.signal.aborted) {
       controller.abort(new Error(`${label} cancelled because the client disconnected`));
     }
@@ -2390,7 +2402,9 @@ export async function galleryRoutes(app: FastifyInstance) {
       return reply.status(500).send({ error: "Gallery image prompt compilation failed" });
     }
 
-    const signal = createResponseAbortSignal(reply, SCENE_VIDEO_GENERATION_TIMEOUT_MS, "Gallery image generation");
+    const signal = createResponseAbortSignal(reply, SCENE_VIDEO_GENERATION_TIMEOUT_MS, "Gallery image generation", {
+      keepRunningAfterDisconnect: true,
+    });
 
     context.debugLog("[debug/gallery/generate-image] prompt:\n%s", compiledPrompt.prompt);
     if (compiledPrompt.negativePrompt) {
@@ -2751,7 +2765,12 @@ export async function galleryRoutes(app: FastifyInstance) {
         );
       }
 
-      const signal = createResponseAbortSignal(reply, SCENE_VIDEO_GENERATION_TIMEOUT_MS, "Gallery image regeneration");
+      const signal = createResponseAbortSignal(
+        reply,
+        SCENE_VIDEO_GENERATION_TIMEOUT_MS,
+        "Gallery image regeneration",
+        { keepRunningAfterDisconnect: true },
+      );
       let savedFilePath: string | null = null;
       let savedImageId: string | null = null;
       try {
