@@ -1,3 +1,4 @@
+import { ADVANCED_CYOA_METADATA_KEY, buildAdvancedCyoaBlock } from "@marinara-engine/shared"; // Plus patch
 import { isDeepStrictEqual } from "node:util";
 import {
   labelInjectedParts,
@@ -7584,6 +7585,11 @@ export async function generateRoutes(app: FastifyInstance, options: GenerateRout
 
         // If the CYOA agent is enabled, inject previous choices for anti-repetition
         if (resolvedAgents.some((a) => a.type === "cyoa")) {
+          // Plus patch: Advanced CYOA rules (choice count, per-slot directions) from chat metadata.
+          const advancedCyoaBlock = buildAdvancedCyoaBlock(
+            (chatMeta as Record<string, unknown>)[ADVANCED_CYOA_METADATA_KEY],
+          );
+          if (advancedCyoaBlock) agentContext.memory._advancedCyoa = advancedCyoaBlock;
           const lastAssistantMsg = chatMessages.filter((m: any) => m.role === "assistant").at(-1);
           if (lastAssistantMsg) {
             const lastExtra = parseExtra((lastAssistantMsg as any).extra);

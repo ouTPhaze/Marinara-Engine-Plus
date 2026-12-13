@@ -2,8 +2,16 @@
 // CYOA Choices — interactive choice buttons after assistant messages
 // ──────────────────────────────────────────────
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Compass, Dices, Pencil, Sparkles, X } from "lucide-react";
-import { useUpdateMessageExtra } from "../../hooks/use-chats";
+import { Check, Compass, Dices, Pencil, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { useChat, useUpdateChatMetadata, useUpdateMessageExtra } from "../../hooks/use-chats";
+import {
+  ADVANCED_CYOA_METADATA_KEY,
+  readAdvancedCyoaPresets,
+  readAdvancedCyoaSettings,
+  type AdvancedCyoaSettings,
+} from "@marinara-engine/shared";
+import { AdvancedCyoaPanel } from "./AdvancedCyoaPanel";
+import { readChatMetadata } from "../../lib/chat-wizard-defaults";
 import { useAgentStore } from "../../stores/agent.store";
 import { useGenerate } from "../../hooks/use-generate";
 import { useChatStore } from "../../stores/chat.store";
@@ -65,6 +73,32 @@ export function CyoaChoices({ messages, guidance, onGuidanceChange }: Props) {
   const [isRerolling, setIsRerolling] = useState(false);
   const [draftChoices, setDraftChoices] = useState<CyoaChoice[]>([]);
   const [guidedOpen, setGuidedOpen] = useState(false);
+  // ── Plus patch: Advanced CYOA + always-available re-roll ──
+  const { data: activeChatData } = useChat(activeChatId);
+  const updateChatMetadata = useUpdateChatMetadata();
+  const chatMetadata = useMemo<Record<string, unknown>>(
+    () => (activeChatData ? readChatMetadata(activeChatData) : {}),
+    [activeChatData],
+  );
+  const cyoaAgentActive =
+    chatMetadata.enableAgents === true &&
+    Array.isArray(chatMetadata.activeAgentIds) &&
+    (chatMetadata.activeAgentIds as unknown[]).includes("cyoa");
+  const savedAdvancedCyoa = useMemo(
+    () => readAdvancedCyoaSettings(chatMetadata[ADVANCED_CYOA_METADATA_KEY]),
+    [chatMetadata],
+  );
+  const advancedCyoaPresetsRaw = useUIStore((s) => s.advancedCyoaPresets);
+  const advancedCyoaPresets = useMemo(() => readAdvancedCyoaPresets(advancedCyoaPresetsRaw), [advancedCyoaPresetsRaw]);
+  const setAdvancedCyoaPresets = useUIStore((s) => s.setAdvancedCyoaPresets);
+  const agentsRunningHere = useAgentStore((s) => (activeChatId ? s.processingChatIds.includes(activeChatId) : false));
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedDraft, setAdvancedDraft] = useState<AdvancedCyoaSettings>(savedAdvancedCyoa);
+  const lastMessageIsAssistant = useMemo(() => {
+    if (!messages?.length) return false;
+    const last = [...messages].reverse().find((m) => m.role !== "system");
+    return last?.role === "assistant";
+  }, [messages]);
   const guidanceRef = useRef<HTMLTextAreaElement>(null);
   const hydratedChatIdRef = useRef<string | null>(null);
   const previousChatIdRef = useRef<string | null>(null);
@@ -282,6 +316,22 @@ export function CyoaChoices({ messages, guidance, onGuidanceChange }: Props) {
     void handleReroll(text);
   }, [guidance, handleReroll]);
 
+  const openAdvanced = useCallback(() => {
+    setAdvancedDraft(savedAdvancedCyoa);
+    setAdvancedOpen(true);
+  }, [savedAdvancedCyoa]);
+
+  const saveAdvanced = useCallback(
+    async (rerollAfter: boolean) => {
+      if (!activeChatId) return;
+      const next = readAdvancedCyoaSettings(advancedDraft);
+      await updateChatMetadata.mutateAsync({ id: activeChatId, [ADVANCED_CYOA_METADATA_KEY]: next });
+      setAdvancedOpen(false);
+      if (rerollAfter) void handleReroll();
+    },
+    [activeChatId, advancedDraft, handleReroll, updateChatMetadata],
+  );
+
   const handleStartEdit = useCallback(() => {
     setDraftChoices(choices.map((choice) => ({ ...choice })));
     setIsEditing(true);
@@ -316,7 +366,11 @@ export function CyoaChoices({ messages, guidance, onGuidanceChange }: Props) {
 
   const controlsBusy = isStreaming || isRerolling || updateMessageExtra.isPending;
 
-  if (choices.length === 0) return null;
+  const hasChoices = choices.length > 0;
+  // Plus patch: keep the bar (re-roll, guided, advanced) up when the CYOA agent came back empty or failed,
+  // as long as the agent is on in this chat and the last message is the AI's.
+  if (!hasChoices && (!cyoaAgentActive || !lastMessageIsAssistant || isStreaming)) return null;
+  const rerollBusy = controlsBusy || (!hasChoices && agentsRunningHere);
 
   return (
     <div className="flex flex-col items-center gap-2 px-4 py-3 animate-message-in">
@@ -352,28 +406,30 @@ export function CyoaChoices({ messages, guidance, onGuidanceChange }: Props) {
             )}
           </button>
         )}
-        <button
-          type="button"
-          onClick={isEditing ? handleCancelEdit : handleStartEdit}
-          disabled={controlsBusy}
-          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--muted)]/20 px-2 py-1 text-[0.5625rem] text-[var(--foreground)]/60 transition-all hover:border-[var(--border)] hover:bg-[var(--muted)]/40 hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:bg-black/35 dark:text-white/50 dark:hover:bg-white/10 dark:hover:text-white/80"
-          title={
-            isEditing
-              ? localizeUi("ui.chat.cyoachoices.cancelEditingChoices")
-              : localizeUi("ui.chat.cyoachoices.editCyoaChoices")
-          }
-        >
-          <Pencil size="0.625rem" />
-          <span>
-            {isEditing ? localizeUi("chat.delete.dialog.cancel") : localizeUi("ui.noodle.noodlepostcard.edit")}
-          </span>
-        </button>
+        {hasChoices && (
+          <button
+            type="button"
+            onClick={isEditing ? handleCancelEdit : handleStartEdit}
+            disabled={controlsBusy}
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--muted)]/20 px-2 py-1 text-[0.5625rem] text-[var(--foreground)]/60 transition-all hover:border-[var(--border)] hover:bg-[var(--muted)]/40 hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:bg-black/35 dark:text-white/50 dark:hover:bg-white/10 dark:hover:text-white/80"
+            title={
+              isEditing
+                ? localizeUi("ui.chat.cyoachoices.cancelEditingChoices")
+                : localizeUi("ui.chat.cyoachoices.editCyoaChoices")
+            }
+          >
+            <Pencil size="0.625rem" />
+            <span>
+              {isEditing ? localizeUi("chat.delete.dialog.cancel") : localizeUi("ui.noodle.noodlepostcard.edit")}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
             void handleReroll();
           }}
-          disabled={controlsBusy || isEditing}
+          disabled={rerollBusy || isEditing}
           className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--muted)]/20 px-2 py-1 text-[0.5625rem] text-[var(--foreground)]/60 transition-all hover:border-[var(--border)] hover:bg-[var(--muted)]/40 hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:bg-black/35 dark:text-white/50 dark:hover:bg-white/10 dark:hover:text-white/80"
           title={localizeUi("ui.chat.cyoachoices.reRollCyoaChoicesUsingTheLatestChatContext")}
         >
@@ -385,14 +441,74 @@ export function CyoaChoices({ messages, guidance, onGuidanceChange }: Props) {
         <button
           type="button"
           onClick={() => setGuidedOpen(true)}
-          disabled={controlsBusy || isEditing}
+          disabled={rerollBusy || isEditing}
           className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--muted)]/20 px-2 py-1 text-[0.5625rem] text-[var(--foreground)]/60 transition-all hover:border-[var(--border)] hover:bg-[var(--muted)]/40 hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/10 dark:bg-black/35 dark:text-white/50 dark:hover:bg-white/10 dark:hover:text-white/80"
           title={localizeUi("ui.chat.cyoachoices.guidedReRollTooltip")}
         >
           <Compass size="0.625rem" />
           <span>{localizeUi("ui.chat.cyoachoices.guided")}</span>
         </button>
+        <button
+          type="button"
+          onClick={openAdvanced}
+          disabled={isEditing}
+          className={cn(
+            "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[0.5625rem] transition-all disabled:cursor-not-allowed disabled:opacity-40",
+            savedAdvancedCyoa.enabled
+              ? "mari-chrome-accent-surface mari-accent-animated border-[var(--marinara-chat-chrome-button-border-active)]"
+              : "border-[var(--border)] bg-[var(--muted)]/20 text-[var(--foreground)]/60 hover:bg-[var(--muted)]/40 hover:text-[var(--foreground)] dark:border-white/10 dark:bg-black/35 dark:text-white/50 dark:hover:bg-white/10 dark:hover:text-white/80",
+          )}
+          title="Advanced CYOA: number of choices, a direction for each choice, presets"
+        >
+          <SlidersHorizontal size="0.625rem" />
+          <span>{savedAdvancedCyoa.enabled ? `Advanced · ${savedAdvancedCyoa.count}` : "Advanced"}</span>
+        </button>
       </div>
+      {!hasChoices && (
+        <p className="text-[0.625rem] text-[var(--muted-foreground)]/70">
+          {agentsRunningHere ? "Waiting for the agents to finish…" : "No choices this time. Re-roll to try again."}
+        </p>
+      )}
+      <Modal
+        open={advancedOpen}
+        onClose={() => setAdvancedOpen(false)}
+        title="Advanced CYOA"
+        width="max-w-lg"
+        closeButtonClassName="max-sm:hidden"
+        chatFloatingPanel
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => void saveAdvanced(true)}
+              disabled={updateChatMetadata.isPending || rerollBusy}
+              className={SHEET_BUTTON_PRIMARY}
+            >
+              <Dices size="0.875rem" />
+              Save & re-roll
+            </button>
+            <button
+              type="button"
+              onClick={() => void saveAdvanced(false)}
+              disabled={updateChatMetadata.isPending}
+              className={SHEET_BUTTON_QUIET}
+            >
+              <Check size="0.875rem" />
+              Save
+            </button>
+            <button type="button" onClick={() => setAdvancedOpen(false)} className={SHEET_BUTTON_QUIET}>
+              {localizeUi("chat.delete.dialog.cancel")}
+            </button>
+          </>
+        }
+      >
+        <AdvancedCyoaPanel
+          value={advancedDraft}
+          onChange={setAdvancedDraft}
+          presets={advancedCyoaPresets}
+          onPresetsChange={setAdvancedCyoaPresets}
+        />
+      </Modal>
       <Modal
         open={guidedOpen}
         onClose={() => setGuidedOpen(false)}

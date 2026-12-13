@@ -1,3 +1,4 @@
+import { ADVANCED_CYOA_METADATA_KEY, buildAdvancedCyoaBlock } from "@marinara-engine/shared"; // Plus patch
 import { allowsDefaultChatModel } from "../../services/llm/local-context-limit.js";
 import { applyChatModelOverride, readChatModelOverride } from "../../services/generation/connection-resolution.js";
 import { configuredPersonaPools } from "../../services/agents/persona-stat-bars.js";
@@ -1782,6 +1783,11 @@ async function buildRetryAgentContext(args: {
     if (lastExtra.cyoaChoices) {
       agentContext.memory._lastCyoaChoices = lastExtra.cyoaChoices;
     }
+  }
+  // Plus patch: Advanced CYOA rules (choice count, per-slot directions) from chat metadata.
+  if (cyoaAgentWillRun) {
+    const advancedCyoaBlock = buildAdvancedCyoaBlock((chatMeta as Record<string, unknown>)[ADVANCED_CYOA_METADATA_KEY]);
+    if (advancedCyoaBlock) agentContext.memory._advancedCyoa = advancedCyoaBlock;
   }
   if (cyoaAgentWillRun && args.cyoaGuidance) {
     agentContext.memory._cyoaGuidance = args.cyoaGuidance;

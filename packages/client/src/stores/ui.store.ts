@@ -2,6 +2,7 @@
 // Zustand Store: UI Slice
 // ──────────────────────────────────────────────
 import { create } from "zustand";
+import type { AdvancedCyoaPreset } from "@marinara-engine/shared"; // Plus patch
 import { createJSONStorage, persist } from "zustand/middleware";
 import { generateClientId } from "../lib/utils";
 import {
@@ -1493,6 +1494,8 @@ export interface UIState {
   impersonateCyoaChoices: boolean;
   /** When true, clicking a CYOA choice adds its text to the message box instead of sending it. Persisted. */
   addCyoaChoicesToMessage: boolean;
+  /** Plus patch: saved Advanced CYOA presets (choice count + per-slot directions). Persisted and synced. */
+  advancedCyoaPresets: AdvancedCyoaPreset[];
   /** Override preset used when impersonating (null = use chat default). Persisted. */
   impersonatePresetId: string | null;
   /** When true, suppress agent pipeline during impersonate. Persisted. */
@@ -1924,6 +1927,7 @@ export interface UIState {
   clearActiveImpersonatePromptTemplate: () => void;
   setImpersonateCyoaChoices: (v: boolean) => void;
   setAddCyoaChoicesToMessage: (v: boolean) => void;
+  setAdvancedCyoaPresets: (v: AdvancedCyoaPreset[]) => void;
   setImpersonatePresetId: (id: string | null) => void;
   setImpersonateBlockAgents: (v: boolean) => void;
   setImpersonateResult: (v: ImpersonateResult) => void;
@@ -2395,6 +2399,7 @@ export function pickSyncedSettings(state: UIState) {
     conversationTimeZone: state.conversationTimeZone,
     impersonateCyoaChoices: state.impersonateCyoaChoices,
     addCyoaChoicesToMessage: state.addCyoaChoicesToMessage,
+    advancedCyoaPresets: state.advancedCyoaPresets,
     impersonatePresetId: state.impersonatePresetId,
     impersonateBlockAgents: state.impersonateBlockAgents,
     impersonatePublicFaces: state.impersonatePublicFaces,
@@ -3059,6 +3064,7 @@ export function pickPersistedUIState(current: UIState) {
     activeImpersonatePromptTemplateId: state.activeImpersonatePromptTemplateId,
     impersonateCyoaChoices: state.impersonateCyoaChoices,
     addCyoaChoicesToMessage: state.addCyoaChoicesToMessage,
+    advancedCyoaPresets: state.advancedCyoaPresets,
     impersonatePresetId: state.impersonatePresetId,
     impersonateBlockAgents: state.impersonateBlockAgents,
     impersonatePublicFaces: state.impersonatePublicFaces,
@@ -3472,6 +3478,7 @@ export const useUIStore = create<UIState>()(
         activeImpersonatePromptTemplateId: null,
         impersonateCyoaChoices: false,
         addCyoaChoicesToMessage: false,
+        advancedCyoaPresets: [],
         impersonatePresetId: null,
         impersonateBlockAgents: false,
         impersonatePublicFaces: false,
@@ -4630,6 +4637,7 @@ export const useUIStore = create<UIState>()(
         clearActiveImpersonatePromptTemplate: () => set({ activeImpersonatePromptTemplateId: null }),
         setImpersonateCyoaChoices: (v) => set({ impersonateCyoaChoices: v }),
         setAddCyoaChoicesToMessage: (v) => set({ addCyoaChoicesToMessage: v }),
+        setAdvancedCyoaPresets: (v) => set({ advancedCyoaPresets: v }),
         setImpersonatePresetId: (id) => set({ impersonatePresetId: id }),
         setImpersonateBlockAgents: (v) => set({ impersonateBlockAgents: v }),
         setImpersonatePublicFaces: (v) => set({ impersonatePublicFaces: v }),

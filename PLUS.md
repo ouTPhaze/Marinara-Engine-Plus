@@ -62,3 +62,13 @@ New Roleplay misc agent `advanced-html`, registered in code (not a downloaded pa
   merged editor request, held message + show-original in `use-generate.ts`).
 - Message HTML limits it is written for: no JS, SVG, CSS `content:`, external fonts/URLs or `!important`;
   `<style>` + `@keyframes` and `<details>` work.
+
+## Advanced CYOA + always-visible re-roll
+
+Extends the stock CYOA agent (still type `cyoa`, so every upstream CYOA path keeps working) instead of adding a new agent.
+
+- **Always-visible bar**: `client/src/components/chat/CyoaChoices.tsx` no longer hides when there are no choices. If the CYOA agent is on in the chat (`enableAgents` + `activeAgentIds` has `cyoa`) and the last message is the AI's, the bar stays with Re-roll / Guided / Advanced and a "No choices this time" line (re-roll disabled while agents are still running for that chat). Fixes a failed CYOA run leaving no way to retry.
+- **Advanced button** opens `AdvancedCyoaPanel.tsx`: on/off per chat, exact choice count (1-8), a direction per choice slot (with suggestions), a style note for all choices, length. Saved in chat metadata `advancedCyoa`. "Save & re-roll" applies it immediately.
+- **Presets**: ui.store `advancedCyoaPresets` (persisted + synced, so they follow you across devices). Loading a preset turns Advanced on.
+- **Prompt**: `shared/src/plus/advanced-cyoa.ts` `buildAdvancedCyoaBlock` → `<advanced_cyoa_rules>`; set as `agentContext.memory._advancedCyoa` in `generate.routes.ts` (CYOA block) and `generate/retry-agents-route.ts` (re-rolls); pushed into the turn in `agent-executor.ts` right before `<cyoa_guidance>`, so a Guided re-roll still stacks on top.
+- After merges: if upstream moves the `_lastCyoaChoices` injection or the `if (choices.length === 0) return null` line, re-apply there.

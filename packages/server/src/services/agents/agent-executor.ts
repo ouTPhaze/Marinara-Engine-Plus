@@ -3932,6 +3932,9 @@ function buildAgentExtras(
     }
     turn.push(`</previous_cyoa_choices>`);
   }
+  // Plus patch: Advanced CYOA's standing rules (exact count, per-slot directions, style, length).
+  const advancedCyoa = typeof context.memory._advancedCyoa === "string" ? context.memory._advancedCyoa : "";
+  if (writesCyoaChoices && advancedCyoa) turn.push(advancedCyoa);
   // A Guided re-roll: the player's own direction for this set of choices.
   const cyoaGuidance = typeof context.memory._cyoaGuidance === "string" ? context.memory._cyoaGuidance.trim() : "";
   if (writesCyoaChoices && cyoaGuidance) {
