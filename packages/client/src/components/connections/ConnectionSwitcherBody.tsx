@@ -1,4 +1,3 @@
-// ──────────────────────────────────────────────
 // Connection Switcher Body — the one model chooser shared by the chat's
 // composer chip, the phone menu, Chat Settings, Professor Mari's composer and
 // every job's Model picker. Now strip and search on top, then two panes:
@@ -7,7 +6,6 @@
 // only; the star saves a model, and removing it can remove the saved Model
 // (decision 30). Starred also lists this device's recent picks; an account's
 // long list folds behind Browse and narrows by model family.
-// ──────────────────────────────────────────────
 import {
   Fragment,
   useCallback,
@@ -116,6 +114,7 @@ import { useTouchFolderDrag } from "../../hooks/use-touch-folder-drag";
 import { getTouchReorderDropIndex } from "../../lib/touch-reorder";
 import { moveInStarOrder, sortByStarOrder, starOrderKey } from "../../lib/starred-order";
 import { useVoiceRowId } from "../../hooks/use-tts";
+import { FINE_POINTER_QUERY, MD_UP_QUERY } from "../../hooks/use-match-media";
 
 type SwitcherRow = {
   id: string;
@@ -186,7 +185,7 @@ function EntryRows({
       count={entries.length}
       getItemKey={(index) => entries[index]!.key}
       renderRow={(index) => render(entries[index]!)}
-      estimateSize={window.matchMedia?.("(min-width: 768px)").matches ? 64 : 47}
+      estimateSize={window.matchMedia?.(MD_UP_QUERY).matches ? 64 : 47}
       scrollToIndex={scrollToIndex}
     />
   );
@@ -535,12 +534,14 @@ export function ConnectionSwitcherBody({
    * shows the dice in its own header; with it the dice sits in the Now strip.
    */
   shuffle?: { active: boolean; onToggle?: () => void };
-  /** Follow Main: the host follows the Main model; absent where there is no such state (Professor Mari). */
+  /** Follow the default: the host follows Main (or `rowId`); absent where there is no such state (Professor Mari). */
   followDefault?: {
     active: boolean;
     onSelect: () => Promise<void>;
     label?: string;
     /** The unset state is its own row, not the Main model. */ own?: boolean;
+    /** The Model the unset state runs on when it is not Main (a job that follows the Agents default). */
+    rowId?: string;
   };
   /** The slot's saved Model kind; without it the picker lists chat Models. */
   kind?: ConnectionPickerKind;
@@ -775,10 +776,12 @@ export function ConnectionSwitcherBody({
   );
   const catalogOf = (group: SwitcherGroup | undefined) => (group ? catalogs[groups.indexOf(group)] : undefined);
 
-  const mainRow = rows.find((row) => isConnectionFlagTrue(row.isDefault));
+  // What the host runs on while it follows its default: Main, unless the host names another Model.
+  const defaultRowId = followDefault?.rowId;
+  const defaultRow = rows.find((row) => (defaultRowId ? row.id === defaultRowId : isConnectionFlagTrue(row.isDefault)));
   const currentId = current?.connectionId ?? null;
   const currentRow = currentId ? rows.find((row) => row.id === currentId) : undefined;
-  const nowRow = currentRow ?? (followDefault?.active && !followDefault.own ? mainRow : undefined);
+  const nowRow = currentRow ?? (followDefault?.active && !followDefault.own ? defaultRow : undefined);
   const currentGroup = nowRow ? groupOfRow.get(nowRow.id) : undefined;
   // A catalog pick runs on the Model the chat already uses when it is in that Connection, else on its first one.
   const anchorOf = useCallback(
@@ -796,7 +799,7 @@ export function ConnectionSwitcherBody({
 
   // The search box shows once both lists are in, so it is focused then, not on the first frame.
   useEffect(() => {
-    if (!listsReady || !autoFocusSearch || !window.matchMedia?.("(pointer: fine)").matches) return;
+    if (!listsReady || !autoFocusSearch || !window.matchMedia?.(FINE_POINTER_QUERY).matches) return;
     const frame = window.requestAnimationFrame(() => searchRef.current?.focus());
     return () => window.cancelAnimationFrame(frame);
   }, [autoFocusSearch, listsReady]);
@@ -1016,20 +1019,24 @@ export function ConnectionSwitcherBody({
     subtitle: localModelHint ?? (builtInReady ? undefined : t("connections.builtin.notDownloadedSetUp")),
     choice: { connectionId: LOCAL_SIDECAR_CONNECTION_ID },
   };
+  // An empty field that follows the Local Model (the agents' or Schedules default) shows it as Now.
+  const followsLocal =
+    !!followDefault?.active && !followDefault.own && followDefault.rowId === LOCAL_SIDECAR_CONNECTION_ID;
   const nowEntry: Entry | null =
-    currentId === LOCAL_SIDECAR_CONNECTION_ID
+    currentId === LOCAL_SIDECAR_CONNECTION_ID || followsLocal
       ? localEntry
       : currentRow && current
         ? entryOfRow(currentRow, currentGroup, current.model ? current : undefined)
-        : followDefault?.active && !followDefault.own && mainRow
-          ? entryOfRow(mainRow, groupOfRow.get(mainRow.id))
+        : followDefault?.active && !followDefault.own && defaultRow
+          ? entryOfRow(defaultRow, groupOfRow.get(defaultRow.id))
           : null;
   const nowRuns = nowEntry && nowEntry !== localEntry ? runsKey(nowEntry.choice, rows) : null;
   // Catalog choices name a model on an anchor row. Saved Models keep their own identity and tuning,
   // even when another saved Model under the same Connection has the same provider model id.
   const matchesNow = (choice: ChatModelChoice) =>
     sameChoice(choice, current) ||
-    (!!followDefault?.active && !followDefault.own && choice.connectionId === mainRow?.id && !choice.model) ||
+    (!!followDefault?.active && !followDefault.own && choice.connectionId === defaultRow?.id && !choice.model) ||
+    (followsLocal && choice.connectionId === LOCAL_SIDECAR_CONNECTION_ID) ||
     (!!choice.model && !!nowRuns && runsKey(choice, rows) === nowRuns);
   const isNow = (entry: Entry) => matchesNow(entry.choice);
   const leads = (group: SwitcherGroup | undefined, model: string, facts?: CachedModelFacts) =>
@@ -1101,7 +1108,11 @@ export function ConnectionSwitcherBody({
     (pane && paneExists(pane) ? pane : null) ??
     (starredEntries.length > 0 || knownGood
       ? "starred"
-      : ((currentGroup?.account ? currentGroup : groups.find((group) => group.account))?.key ?? "starred"));
+      : ((currentGroup?.account
+          ? currentGroup
+          : // Only an account the left list offers: the Voice picker opened on one that can't speak.
+            groups.find((group) => group.account && (!accountFilter || accountFilter(group.account)))
+        )?.key ?? "starred"));
   const paneGroup = groups.find((group) => group.key === paneKey);
   /** An account pane's long list: opened past Browse, and the one model family it shows (null = all). */
   const [browseOpen, setBrowseOpen] = useState(false);
@@ -1537,17 +1548,19 @@ export function ConnectionSwitcherBody({
     }
   }, [catalogBrowse, groups, anchorOf, loadCatalog, catalogQueryClient]);
 
-  // The Main model and where it runs, for the "Use default" tooltip.
-  const mainVia = mainRow ? viaName(mainRow.provider, mainRow.model) : null;
-  const mainLine = mainRow
+  // The default's Model and where it runs, for the "Use default" tooltip.
+  const defaultVia = defaultRow ? viaName(defaultRow.provider, defaultRow.model) : null;
+  const defaultLine = defaultRow
     ? [
-        rowLabel(mainRow),
-        groupOfRow.get(mainRow.id)?.name,
-        mainVia && t("connections.accounts.section.via", { service: mainVia }),
+        rowLabel(defaultRow),
+        groupOfRow.get(defaultRow.id)?.name,
+        defaultVia && t("connections.accounts.section.via", { service: defaultVia }),
       ]
         .filter(Boolean)
         .join(" · ")
-    : "";
+    : followsLocal
+      ? t("connections.switcher.localModel")
+      : "";
   const extraRows = (extras ?? []).map((extra) => (
     <button
       key={extra.value}
@@ -2426,7 +2439,7 @@ export function ConnectionSwitcherBody({
           data-switcher-default
           aria-pressed={followDefault.active}
           disabled={busy}
-          title={mainLine || followDefault.label || t("connections.switcher.useDefaultNone")}
+          title={defaultLine || followDefault.label || t("connections.switcher.useDefaultNone")}
           onClick={pickDefault}
           className={cn(FOOTER_BUTTON, followDefault.active && FOOTER_BUTTON_ON)}
         >

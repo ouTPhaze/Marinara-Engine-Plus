@@ -33,7 +33,7 @@ export { SETTINGS_TABS, SETTINGS_SECTIONS, SETTINGS_SECTION_BY_ID } from "@marin
 export const QUICK_REPLIES_SETTINGS_CONTROL_ID = "quick-replies" as const;
 
 /**
- * Q2: the settings that live in the omnibar's own view rather than in the Settings panel. A
+ * The settings that live in the omnibar's own view rather than in the Settings panel. A
  * jump to this section, or to one of its controls, opens that view instead of the panel.
  */
 export const OMNIBAR_SETTINGS_SECTION_ID = "omnibar" satisfies SettingsSectionId;
@@ -317,7 +317,7 @@ export const SETTINGS_SEARCHABLE_CONTROLS: readonly SettingsSearchableControlMet
     aliases: ["spotify", "youtube", "music dj"],
     kind: "Toggle",
   },
-  // Q2: everything below up to "notification-position" lives in the omnibar's settings view
+  // Everything below up to "notification-position" lives in the omnibar's settings view
   // (`OmnibarSettingsMenu.tsx`), in its order: Search, Quick answers, Professor Mari, Around the app, Appearance.
   {
     id: "omnibar-suggestions",
@@ -493,6 +493,16 @@ export const SETTINGS_SEARCHABLE_CONTROLS: readonly SettingsSearchableControlMet
     kind: "Select",
   },
   {
+    id: "illustrator-reason-toasts",
+    sectionId: "notifications",
+    labelKey: "settings.notifications.illustratorReasonToasts.label",
+    label: "Illustrator reason toasts",
+    description: "Show a brief notification with the Illustrator’s reason when it starts generating an image.",
+    descriptionKey: "settings.notifications.illustratorReasonToasts.help",
+    aliases: ["illustration", "image generation", "popup"],
+    kind: "Toggle",
+  },
+  {
     id: "notification-conversation-sound",
     sectionId: "notifications",
     labelKey: "settings.search.notificationConversationSound.label",
@@ -646,7 +656,7 @@ export const SETTINGS_SEARCHABLE_CONTROLS: readonly SettingsSearchableControlMet
     description: "Control how many messages load at once.",
     descriptionKey: "settings.search.messagesPerPage.description",
     aliases: ["pagination", "load more", "history"],
-    // F6 (O5): "context"/"history length" sent a user trying to raise the model's
+    // "context"/"history length" sent a user trying to raise the model's
     // context size here instead - there is no context-SIZE control in this
     // registry (that lives in connection/preset parameters), so those two keywords
     // only misdirected the search.
@@ -744,6 +754,16 @@ export const SETTINGS_SEARCHABLE_CONTROLS: readonly SettingsSearchableControlMet
     description: "Edit Roleplay messages with double-click or double-tap.",
     descriptionKey: "settings.search.doubleClickEditsMessages.description",
     aliases: ["double tap", "edit", "roleplay"],
+    kind: "Toggle",
+  },
+  {
+    id: "context-menus",
+    sectionId: "input-editing",
+    labelKey: "settings.controls.contextMenus.label",
+    label: "Right-click context menus",
+    description: "Enable or disable desktop right-click context menus by area.",
+    descriptionKey: "settings.search.contextMenus.description",
+    aliases: ["right click", "context menu", "shortcut menu", "library", "chat background"],
     kind: "Toggle",
   },
   {
@@ -1784,7 +1804,8 @@ export const SETTINGS_SEARCHABLE_CONTROLS: readonly SettingsSearchableControlMet
     sectionId: "motion-backgrounds",
     labelKey: "settings.search.weatherEffects.label",
     label: "Weather effects",
-    description: "Show the story’s weather in Roleplay and Game. Requires the World State agent.",
+    description:
+      "Show the story’s weather in Roleplay and Game. The World State agent sets it, or you can set it in Chat Settings.",
     descriptionKey: "settings.search.weatherEffects.description",
     aliases: ["Dynamic weather effects", "weather", "rain", "snow", "fog"],
     keywords: ["rain effect", "snow effect", "weather animation"],
@@ -1871,7 +1892,7 @@ export const SETTINGS_SEARCHABLE_CONTROLS: readonly SettingsSearchableControlMet
     description: "Display prompt and completion token counts.",
     descriptionKey: "settings.search.showTokenUsage.description",
     aliases: ["tokens", "context", "cost"],
-    // F6 (O5): "context length"/"context size" sent a user trying to raise the
+    // "context length"/"context size" sent a user trying to raise the
     // model's context window here instead and Enter silently flipped this
     // toggle - removed; there is no context-size control in this registry.
     kind: "Toggle",

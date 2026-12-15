@@ -966,7 +966,10 @@ test("Game translation follows changed narration and remains manually accessible
 });
 
 for (const mode of ["conversation", "roleplay", "game"] as const) {
-  test(`${mode} server translations survive navigation and evicted chat settings`, async ({ page, request }) => {
+  test(`${mode} server translations survive navigation and evicted chat settings @desktop-only`, async ({
+    page,
+    request,
+  }) => {
     const chat = await (
       await request.post("/api/chats", { data: { name: "Background translation fixture", mode, characterIds: [] } })
     ).json();
@@ -1397,6 +1400,8 @@ test("a long Select opens on its picked row", async ({ page }, testInfo) => {
   });
   await page.addInitScript((version) => localStorage.setItem("marinara:whats-new:seen-version", version), version);
   await page.goto("/");
+  // Settings opens on its topics (#10553); the UI Editor is under App Style.
+  await page.locator("#settings-topic-app-style").click();
   const field = page.getByRole("combobox", { name: "What to change", exact: true }).first();
   await field.scrollIntoViewIfNeeded();
   await field.click();

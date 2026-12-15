@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// React Query: Generation (streaming + agent pipeline)
-// ──────────────────────────────────────────────
 import { useCallback, useRef } from "react";
 import { audioManager } from "../lib/game-audio";
 import { normalizeEchoChamberMessages } from "../lib/echo-chamber-queue";
@@ -158,6 +155,12 @@ function wardrobeChangeText(change: Record<string, unknown>): string | null {
     : translate("generation.wardrobe.outfitCleared", { name });
 }
 
+function showIllustratorReasonToast(data: unknown) {
+  if (!useUIStore.getState().showIllustratorReasonToasts) return;
+  const reason = (data as { reason?: unknown } | null)?.reason;
+  toast((typeof reason === "string" && reason.trim()) || translate("generation.illustration.started"), { icon: "🎨" });
+}
+
 function showWardrobeChanges(data: unknown) {
   const changes = (data as { changes?: unknown } | null)?.changes;
   for (const change of Array.isArray(changes) ? changes : []) {
@@ -179,9 +182,9 @@ function setGenerateReplyError(formattedMessage: string, chatId: string, qc: Que
 }
 
 /**
- * L2: a failed agent run feeds the omnibar's "fix this" row too, pointing at the
+ * A failed agent run feeds the omnibar's "fix this" row too, pointing at the
  * agent editor instead of a connection. Never steps on a live "Generate reply"
- * error (K1) — that failure is the more actionable one to show first.
+ * error — that failure is the more actionable one to show first.
  */
 function setAgentFailureError(failures: AgentFailure[], force = false) {
   if (failures.length === 0) return;
@@ -715,9 +718,10 @@ import { useChatStore } from "../stores/chat.store";
 import { useAgentStore } from "../stores/agent.store";
 import { agentResultMatchesVisibleSwipe, shouldQueueAgentWriteApproval } from "../lib/agent-result-ownership";
 import { isDiceRollResult } from "../lib/dice-roll-result";
-import { useGameModeStore } from "../stores/game-mode.store";
+import { getMapId, useGameModeStore } from "../stores/game-mode.store";
 import { useGameStateStore } from "../stores/game-state.store";
 import { useUIStore } from "../stores/ui.store";
+import { deliverMusicDjControl } from "../lib/music-sources";
 import {
   applyRecentMessageContentEditsToData,
   chatKeys,
@@ -744,6 +748,7 @@ import {
 import { messageHasPendingPostProcessing, parseMessageExtraRecord } from "../lib/chat-message-extra";
 import { applyMessageTextRewrite } from "../lib/message-rewrite-versions";
 import type { APIConnection, Chat, GameMap, Message } from "@marinara-engine/shared";
+import { REDUCED_MOTION_QUERY } from "./use-match-media";
 
 function sortMessagesByCreatedAt(messages: Message[]): Message[] {
   return [...messages].sort((a, b) => {
@@ -1200,26 +1205,11 @@ async function refreshVisibleGameStateAfterGeneration(chatId: string) {
   return refreshPromise;
 }
 
-function slugifyGameMapId(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/(^-|-$)/g, "");
-}
-
-function getGameMapId(map: GameMap | null | undefined, fallbackIndex = 0): string | null {
-  if (!map) return null;
-  const explicit = map.id?.trim();
-  if (explicit) return explicit;
-  return slugifyGameMapId(map.name || "") || `map-${fallbackIndex + 1}`;
-}
-
 function withGameMapCollection(metadata: Record<string, unknown>, map: GameMap): Record<string, unknown> {
-  const mapId = getGameMapId(map);
+  const mapId = getMapId(map);
   const existingMaps = Array.isArray(metadata.gameMaps) ? (metadata.gameMaps as GameMap[]) : [];
   const nextMaps = [...existingMaps];
-  const existingIndex = nextMaps.findIndex((entry, index) => getGameMapId(entry, index) === mapId);
+  const existingIndex = nextMaps.findIndex((entry, index) => getMapId(entry, index) === mapId);
 
   if (existingIndex >= 0) {
     nextMaps[existingIndex] = map;
@@ -1469,7 +1459,7 @@ export function useGenerate() {
         const cachedCharacters = qc.getQueryData<
           Array<{ id: string; data: string | Record<string, unknown>; avatarPath?: string | null }>
         >(characterKeys.list());
-        // The chat's player card, stamped as the library it lives in now, like the server's snapshot (#10015, D5).
+        // The chat's player card, stamped as the library it lives in now, like the server's snapshot (#10015).
         // No player, no snapshot.
         const player = findChatPlayerCard(activeChat, cachedCharacters, cachedPersonas);
         const snapshotPersona = player?.library === "persona" ? player.card : null;
@@ -1578,7 +1568,7 @@ export function useGenerate() {
         forgetRecentMessageContentEdit(params.chatId, params.regenerateMessageId);
       }
 
-      // ── SillyTavern-style smooth streaming ──
+      // SillyTavern-style smooth streaming
       // Tokens arrive in bursts from the server. Instead of dumping them
       // immediately, we feed them character-by-character from a queue
       // at a controlled rate so the text "types out" smoothly.
@@ -1616,7 +1606,7 @@ export function useGenerate() {
       let receivedThinking = false; // Whether provider-native thinking chunks were received
       let gameTurnLoadedSoundPlayed = false;
       let sawDoneEvent = false;
-      // Split from a single flag (L2 review finding): a reply failure and an agent failure are
+      // Split from a single flag: a reply failure and an agent failure are
       // tracked separately so a successful reply doesn't get masked by - or mask - an agent error.
       let replyErrorSeen = false;
       let agentFailuresThisRun: AgentFailure[] = [];
@@ -1755,7 +1745,7 @@ export function useGenerate() {
         if (visibleChunk) appendVisibleGeneratedChunk(visibleChunk);
       };
 
-      // ── Streaming think-tag filter ──
+      // Streaming think-tag filter
       // Inline reasoning tags are suppressed during streaming so raw markers
       // never flash in the message before the server sends final cleanup.
       const thinkingStreamFilter = createInlineThinkingStreamFilter(
@@ -1770,7 +1760,7 @@ export function useGenerate() {
       // Read per tick so slider and reduced-motion changes apply immediately.
       // Values 1–99 are literal visible characters per second; 100 is instant.
       const reducedMotionMedia =
-        typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+        typeof window.matchMedia === "function" ? window.matchMedia(REDUCED_MOTION_QUERY) : null;
       const typewriterPaintIntervalMs = getTypewriterPaintIntervalMs(
         navigator.userAgent,
         navigator.platform,
@@ -1976,6 +1966,8 @@ export function useGenerate() {
         return true;
       };
       const shownAdvancedMemoryJobs = new Set<string>();
+      // A DM's delivery or an influence's "Passed to" record lands on this chat's reply after it was saved (#10825).
+      let linkedChatRecordsChanged = false;
 
       // Safety net: guarantees the Mari work-status pill clears for this
       // chat on every termination path (done, error, abort, unexpected
@@ -2178,7 +2170,7 @@ export function useGenerate() {
 
               let chunk = event.data as string;
 
-              // ── Think-tag streaming filter ──
+              // Think-tag streaming filter
               if (streamingEnabled) {
                 const filtered = thinkingStreamFilter.push(chunk);
                 if (filtered.thinking) appendThinkingBuffer(filtered.thinking, params.chatId);
@@ -2380,28 +2372,31 @@ export function useGenerate() {
                   }
                 }
 
-                // Drive the embedded Custom local player from the agent's exact asset pick.
+                // Drive the player this request went out with: a package's registered source takes the same control
+                // payload as the Custom local player. A result for a player the user has left since is dropped.
                 if (result.resultType === "local_music_control") {
                   const d = result.data as Record<string, unknown>;
-                  const action = d.action as string;
-                  if (typeof d.volume === "number" && Number.isFinite(d.volume)) {
-                    setLocalMusicVolume(Math.max(0, Math.min(100, d.volume)));
-                  }
-                  const path = typeof d.path === "string" ? d.path.trim() : "";
-                  if (action === "play" && path) {
-                    const trackName = typeof d.trackName === "string" ? d.trackName.trim() : "";
-                    const fallbackTitle =
-                      path
-                        .split("/")
-                        .pop()
-                        ?.replace(/\.[^.]+$/, "")
-                        .replace(/[-_]+/g, " ") || "Local track";
-                    setLocalMusicPlay({
-                      path,
-                      title: trackName || fallbackTitle,
-                      mood: (d.mood as string) ?? "",
-                    });
-                  }
+                  deliverMusicDjControl(musicPlayerSource, useUIStore.getState().musicPlayerSource, d, () => {
+                    const action = d.action as string;
+                    if (typeof d.volume === "number" && Number.isFinite(d.volume)) {
+                      setLocalMusicVolume(Math.max(0, Math.min(100, d.volume)));
+                    }
+                    const path = typeof d.path === "string" ? d.path.trim() : "";
+                    if (action === "play" && path) {
+                      const trackName = typeof d.trackName === "string" ? d.trackName.trim() : "";
+                      const fallbackTitle =
+                        path
+                          .split("/")
+                          .pop()
+                          ?.replace(/\.[^.]+$/, "")
+                          .replace(/[-_]+/g, " ") || "Local track";
+                      setLocalMusicPlay({
+                        path,
+                        title: trackName || fallbackTitle,
+                        mood: (d.mood as string) ?? "",
+                      });
+                    }
+                  });
                 }
               }
 
@@ -3229,7 +3224,6 @@ export function useGenerate() {
             case "illustration": {
               recordClientRuntimeEvent("image-arrived");
               illustrationSettled = true;
-              // #10595: no toast. The image appears on the message, and a large popup covered the reply on phones.
               // Roleplay can already have handed off to the durable row while other
               // agents still own this stream. Show its saved image immediately;
               // only defer when the live message presentation still owns the row.
@@ -3241,6 +3235,7 @@ export function useGenerate() {
             }
 
             case "illustration_queued": {
+              if (isActiveChat()) showIllustratorReasonToast(event.data);
               illustrationQueued = true;
               break;
             }
@@ -3265,7 +3260,7 @@ export function useGenerate() {
               setFailedAgentFailures(mergeAgentFailures(existingFailures, [failure]), params.chatId);
               // An agent failure can still end in a "done" event (the main reply
               // succeeded), so this stream's completion must not wipe the "fix
-              // this" error it just set (L2) — tracked apart from replyErrorSeen so a
+              // this" error it just set — tracked apart from replyErrorSeen so a
               // successful completion can replace a stale "Generate reply" row with this.
               agentFailuresThisRun = mergeAgentFailures(agentFailuresThisRun, [failure]);
               showAgentFailuresError(
@@ -3359,6 +3354,8 @@ export function useGenerate() {
                 });
                 qc.invalidateQueries({ queryKey: presetKeys.all });
               } else if (actionData.action === "chat_created") {
+                // A Roleplay DM that opened a new chat also wrote its Text from record onto this reply.
+                if (actionData.sourceChatId === params.chatId) linkedChatRecordsChanged = true;
                 toast(`Started ${actionData.mode} chat with ${actionData.characterName}`, { icon: "💬" });
                 qc.invalidateQueries({ queryKey: chatKeys.all });
                 if (typeof actionData.chatId === "string") {
@@ -3368,7 +3365,24 @@ export function useGenerate() {
                     qc.invalidateQueries({ queryKey: chatKeys.messages(actionData.chatId) });
                   }
                 }
+              } else if (actionData.action === "influence_sent") {
+                // Now if the stream allows it (a video can keep it open), and again when it closes.
+                linkedChatRecordsChanged = true;
+                invalidateCurrentMessagesIfSafe();
+                if (typeof actionData.targetChatId === "string") {
+                  qc.invalidateQueries({ queryKey: chatKeys.messages(actionData.targetChatId) });
+                  qc.invalidateQueries({ queryKey: chatKeys.messageCount(actionData.targetChatId) });
+                }
+              } else if (actionData.action === "dm_failed") {
+                if (actionData.sourceChatId === params.chatId) {
+                  linkedChatRecordsChanged = true;
+                  invalidateCurrentMessagesIfSafe();
+                }
               } else if (actionData.action === "dm_posted") {
+                if (actionData.sourceChatId === params.chatId) {
+                  linkedChatRecordsChanged = true;
+                  invalidateCurrentMessagesIfSafe();
+                }
                 if (typeof actionData.chatId === "string") {
                   qc.invalidateQueries({ queryKey: chatKeys.all });
                   if (actionData.chatId === params.chatId) {
@@ -3490,7 +3504,7 @@ export function useGenerate() {
               clearMariPhaseForThisChat();
               replyErrorSeen = true;
               setGenerateReplyError(
-                // N1: conversation/roleplay now carry the failure as a persistent "Failed · Retry"
+                // conversation/roleplay now carry the failure as a persistent "Failed · Retry"
                 // line under the message, so the toast can be brief there. Game mode has no such
                 // line (its own retry UI), so it keeps the long-lived toast.
                 showError(
@@ -3729,6 +3743,7 @@ export function useGenerate() {
             refetchType: "active",
           });
         }
+        if (linkedChatRecordsChanged) void qc.invalidateQueries({ queryKey: chatKeys.messages(params.chatId) });
         if (sawDoneEvent && !replyErrorSeen) {
           // The reply itself succeeded. Replace a stale "Generate reply failed" row with this
           // run's real agent error if one happened, otherwise clear it (review finding: a prior
@@ -4084,6 +4099,7 @@ export function useGenerate() {
         let retryAgentEventGenerationId: string | null = null;
         const failedRetryFailures: Array<ReturnType<typeof toAgentFailure>> = [];
         const retryDebugMode = useUIStore.getState().debugMode;
+        const retryMusicPlayerSource = useUIStore.getState().musicPlayerSource;
         for await (const event of api.streamEvents(
           "/generate/retry-agents",
           {
@@ -4108,7 +4124,7 @@ export function useGenerate() {
             ...(options?.forceImageGeneration ? { forceImageGeneration: true } : {}),
             ...(options?.cyoaGuidance ? { cyoaGuidance: options.cyoaGuidance } : {}),
             musicPlayerEnabled: useUIStore.getState().musicPlayerEnabled,
-            musicPlayerSource: useUIStore.getState().musicPlayerSource,
+            musicPlayerSource: retryMusicPlayerSource,
             lorebookKeeperBackfill: options?.lorebookKeeperBackfill === true,
             customLorebookBackfill: options?.customLorebookBackfill === true,
             ...(options?.forMessageId ? { forMessageId: options.forMessageId } : {}),
@@ -4251,25 +4267,27 @@ export function useGenerate() {
                 }
                 if (result.resultType === "local_music_control" && shouldApplyVisibleResult) {
                   const d = result.data as Record<string, unknown>;
-                  const action = d.action as string;
-                  if (typeof d.volume === "number" && Number.isFinite(d.volume)) {
-                    setLocalMusicVolume(Math.max(0, Math.min(100, d.volume)));
-                  }
-                  const path = typeof d.path === "string" ? d.path.trim() : "";
-                  if (action === "play" && path) {
-                    const trackName = typeof d.trackName === "string" ? d.trackName.trim() : "";
-                    const fallbackTitle =
-                      path
-                        .split("/")
-                        .pop()
-                        ?.replace(/\.[^.]+$/, "")
-                        .replace(/[-_]+/g, " ") || "Local track";
-                    setLocalMusicPlay({
-                      path,
-                      title: trackName || fallbackTitle,
-                      mood: (d.mood as string) ?? "",
-                    });
-                  }
+                  deliverMusicDjControl(retryMusicPlayerSource, useUIStore.getState().musicPlayerSource, d, () => {
+                    const action = d.action as string;
+                    if (typeof d.volume === "number" && Number.isFinite(d.volume)) {
+                      setLocalMusicVolume(Math.max(0, Math.min(100, d.volume)));
+                    }
+                    const path = typeof d.path === "string" ? d.path.trim() : "";
+                    if (action === "play" && path) {
+                      const trackName = typeof d.trackName === "string" ? d.trackName.trim() : "";
+                      const fallbackTitle =
+                        path
+                          .split("/")
+                          .pop()
+                          ?.replace(/\.[^.]+$/, "")
+                          .replace(/[-_]+/g, " ") || "Local track";
+                      setLocalMusicPlay({
+                        path,
+                        title: trackName || fallbackTitle,
+                        mood: (d.mood as string) ?? "",
+                      });
+                    }
+                  });
                 }
                 if (result.resultType === "background_change" && shouldApplyVisibleResult) {
                   const bg = result.data as { chosen?: string | null; generated?: boolean };
@@ -4412,7 +4430,6 @@ export function useGenerate() {
               recordClientRuntimeEvent("image-arrived");
               const illData = event.data as { galleryId?: unknown };
               if (typeof illData.galleryId === "string") options?.onIllustration?.(illData.galleryId);
-              // #10595: no toast, as in a chat's own generation.
               // Refresh messages so the illustration attachment appears
               if (isActiveChat()) {
                 qc.invalidateQueries({ queryKey: chatKeys.messages(chatId) });
@@ -4421,6 +4438,7 @@ export function useGenerate() {
               break;
             }
             case "illustration_queued": {
+              if (isActiveChat()) showIllustratorReasonToast(event.data);
               if (isIllustratorOnlyRetry) {
                 useChatStore.getState().setBackgroundIllustration(chatId, true);
               }
@@ -4502,7 +4520,7 @@ export function useGenerate() {
         if (!hasError) {
           // Only clear an "open-agent" error for one of the agent types THIS retry just
           // succeeded on - a live "Generate reply" or connection-test error from somewhere
-          // else must survive a successful agent retry (L2/review finding).
+          // else must survive a successful agent retry.
           const current = useUIStore.getState().lastAppError;
           if (current?.retry?.kind === "open-agent" && agentTypes.includes(current.retry.id)) {
             useUIStore.getState().setLastAppError(null);

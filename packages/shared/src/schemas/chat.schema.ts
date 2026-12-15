@@ -1,8 +1,6 @@
-// ──────────────────────────────────────────────
-// Chat Zod Schemas
-// ──────────────────────────────────────────────
 import { z } from "zod";
 import { partialInput } from "../utils/zod-input.js";
+import { musicPlayerSourceSchema } from "../utils/music-player-source.js";
 import { pendingSpatialTransitionSchema } from "./spatial-context.schema.js";
 
 export const chatModeSchema = z.enum(["conversation", "roleplay", "game"]);
@@ -65,7 +63,7 @@ export const createChatSchema = z.object({
   personaId: z.string().nullable().default(null),
   personaCharacterId: z.string().nullable().default(null),
   /**
-   * The player's card from either library (#10015, D5); the server files it in `personaId` or
+   * The player's card from either library (#10015); the server files it in `personaId` or
    * `personaCharacterId` by the card's library. Send it instead of those two, not with them. `null` clears the player.
    */
   playerCardId: z.string().min(1).nullable().optional(),
@@ -124,7 +122,7 @@ export const generateRequestSchema = z.object({
   debugMode: z.boolean().optional().default(false),
   trimIncompleteModelOutput: z.boolean().optional().default(false),
   musicPlayerEnabled: z.boolean().optional().default(true),
-  musicPlayerSource: z.enum(["spotify", "youtube", "custom"]).optional().default("spotify"),
+  musicPlayerSource: musicPlayerSourceSchema.optional().default("spotify"),
   attachments: z
     .array(
       z.object({

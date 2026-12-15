@@ -12,7 +12,7 @@
  * registry (`default-dialogue-color`, actually a color picker), and a
  * two-value enum rather than a real boolean (`tracker-temperature-unit`).
  *
- * Also excluded on purpose, per the K5 rule against anything that deletes,
+ * Also excluded on purpose, per the rule against anything that deletes,
  * spends money, or changes security: `confirm-before-delete`, `debug-mode`,
  * `include-private-notes-in-exports`, `include-reasoning-in-exports`, and
  * `image-prompt-review`. These navigate to Settings instead of flipping in
@@ -121,6 +121,10 @@ export const OMNIBAR_SETTINGS_TOGGLE_BINDINGS: Readonly<Record<string, OmnibarSe
   "double-click-edits-messages": {
     get: (state) => state.editMessageOnDoubleClick,
     set: (value) => useUIStore.getState().setEditMessageOnDoubleClick(value),
+  },
+  "context-menus": {
+    get: (state) => state.contextMenusEnabled,
+    set: (value) => useUIStore.getState().setContextMenusEnabled(value),
   },
   "bold-dialogue": {
     get: (state) => state.boldDialogue ?? true,

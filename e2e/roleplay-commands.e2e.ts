@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
 import { chooseConnection } from "./connection-picker.js";
+import { showMessageActions } from "./message-actions.js";
 import { trackPageFetches, waitForPageFetchesToSettle } from "./page-fetch-fixture.js";
 import { chooseOption } from "./select-field.js";
 import { seedUIState } from "./ui-state-fixture.js";
@@ -103,7 +104,7 @@ for (const mode of ["roleplay", "conversation"] as const) {
     // A message without macros must not wait.
     let releasePersonas = () => {};
     const personasHeld = new Promise<void>((resolve) => (releasePersonas = resolve));
-    // The persona list is the persona library's card list (#10015 D4b), read in pages.
+    // The persona list is the persona library's card list (#10015), read in pages.
     await page.route(
       (url) => url.pathname === "/api/characters" && url.searchParams.get("library") === "persona",
       async (route) => {
@@ -412,6 +413,7 @@ test("Roleplay interruptions trim the latest message and restore its original sa
     // Complete both edits through the real UI: the matching cut text remains in
     // the recent-edit overlay even after its PATCH has settled.
     for (const content of ["A temporary completed correction.", interrupted]) {
+      await showMessageActions(inactiveBubble);
       await inactiveBubble.getByRole("button", { name: "Edit", exact: true }).click();
       await inactiveBubble.locator("textarea[data-chat-message-editor]").fill(content);
       await inactiveBubble.getByRole("button", { name: "Save edit", exact: true }).click();
@@ -1065,6 +1067,7 @@ test("Roleplay users send and edit private whispers and notes in Manual group ch
     expect(narrated.ok(), await narrated.text()).toBeTruthy();
     const narratorBubble = page.locator(`[data-message-id="${(await narrated.json()).id}"]`);
     await page.reload();
+    await showMessageActions(narratorBubble);
     await narratorBubble.getByRole("button", { name: "Edit", exact: true }).click();
     await narratorBubble
       .locator("textarea[data-chat-message-editor]")
@@ -2732,7 +2735,10 @@ test("Render in-line shows each illustrate command's images where the command wa
   }
 });
 
-test("Roleplay gates Soundtrack and Documents and uses the selected Music DJ source", async ({ page, request }) => {
+test("Roleplay gates Soundtrack and Documents and uses the selected Music DJ source @desktop-only", async ({
+  page,
+  request,
+}) => {
   const mainRequests: any[] = [],
     musicRequests: any[] = [];
   let agentEvents: any[] = [];

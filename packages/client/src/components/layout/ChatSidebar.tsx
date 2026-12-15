@@ -3,9 +3,6 @@ import { requestCloseAllSurfaces } from "../../lib/back-layers";
 import { librarySortOptions } from "../../lib/library-sort-options";
 import { useLibraryFolderDrag } from "../../hooks/use-library-folder-drag";
 import { useLibraryOrder } from "../../hooks/use-library-order";
-// ──────────────────────────────────────────────
-// Layout: Chat Sidebar (polished with rich buttons)
-// ──────────────────────────────────────────────
 import { hasEditorLeaveHandler } from "../../lib/editor-leave";
 import {
   MessageSquareText,
@@ -33,6 +30,7 @@ import {
   Activity,
   PictureInPicture2,
   FolderInput,
+  SlidersHorizontal,
 } from "lucide-react";
 import { openActivityOverview, openGlobalSearch } from "../../lib/chat-insights";
 import {
@@ -63,6 +61,7 @@ import {
   promptNewFolderName,
   promptNewSubfolderName,
   showConfirmDialog,
+  showConfirmWithOptionDialog,
 } from "../../lib/app-dialogs";
 import { folderTree, MAX_FOLDER_DEPTH, nestFolders, withFolderDescendants } from "../../lib/folder-tree";
 import {
@@ -72,19 +71,22 @@ import {
   useUIStore,
   type UserStatus,
 } from "../../stores/ui.store";
-import { cn, getAvatarCropStyle } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { chatBackgroundMetadataToUrl } from "../../lib/backgrounds";
 import { formatRelativeContact } from "../../lib/relative-time";
 import { ChatRowPeek } from "./ChatRowPeek";
+import { Avatar } from "../ui/Avatar";
 import { Fragment, lazy, Suspense, useState, useCallback, useContext, useMemo, useRef, useEffect } from "react";
 import { floatFromSidebar, sidebarPullFor, usePanelFloatAvailable } from "./PanelFloatHost";
 import { zapSidebarHome } from "../../lib/zap-home";
 import { PanelInWindowContext } from "./panel-layout";
 import { useTouchFolderDrag } from "../../hooks/use-touch-folder-drag";
 import { usePresenceClock } from "../../hooks/use-presence-clock";
+import { useDismiss } from "../../hooks/use-dismiss";
 import { usePanelKeyboardFocus } from "./use-panel-keyboard-focus";
 import { PanelVirtualList } from "../panels/PanelVirtualList";
 import { PanelErrorState, PanelListSkeleton } from "../ui/PanelStates";
+import { EmptyState } from "../ui/EmptyState";
 import { Select } from "../ui/Select";
 import { Tabs } from "../ui/Tabs";
 import { ACTION_BUTTON_LAYOUT, ActionContent, useActionIconsFit } from "../ui/LibraryToolbar";
@@ -105,6 +107,7 @@ import {
   type Chat,
   type ChatFolder,
   type ChatMode,
+  type ChatPreset,
   type ConversationPresenceStatus,
 } from "@marinara-engine/shared";
 import { resolveLiveConversationStatus } from "../../lib/conversation-presence-status";
@@ -127,6 +130,9 @@ import { api } from "../../lib/api-client";
 import { EXPORT_FAILED_TOAST_ID } from "../../lib/file-download";
 import { describeChatImportNotes, type STChatImportNote } from "../../lib/st-import-report";
 import { SelectionActionBar } from "../ui/SelectionActionBar";
+import { PickerWindow } from "../ui/PickerWindow";
+import { PickerFolderList } from "../ui/PickerFolderList";
+import { useProfilePickerItems } from "../chat/ProfilePickerField";
 import { SmoothFolderContent } from "../ui/SmoothFolderContent";
 import { HelpTooltip } from "../ui/HelpTooltip";
 import { useTranslation, useTranslation as useUiTranslation } from "react-i18next";
@@ -350,7 +356,6 @@ export function ChatSidebar() {
   const chatActionsRef = useRef<HTMLDivElement>(null);
   const suppressTouchDragClickRef = useRef(false);
 
-  // Multi-select state
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<Set<string>>(new Set());
   const [isImportingChat, setIsImportingChat] = useState(false);
@@ -479,7 +484,7 @@ export function ChatSidebar() {
     });
   }, [modeChats, searchQuery, hasTagFilter, includedTags, excludedTags, tagMode, charLookup]);
 
-  // ── Branch trees ──
+  // Branch trees
   // A group's branches already know their parents (metadata.branchParentChatId), so this only decides
   // which groups get a tree. A group with no recorded lineage keeps today's single row and count:
   // inventing a parent there would be a lie about the data.
@@ -513,7 +518,7 @@ export function ChatSidebar() {
     });
   }, []);
 
-  // ── Collapse chats that share a groupId into one entry ──
+  // Collapse chats that share a groupId into one entry
   const displayChats = useMemo(() => {
     if (!filtered) return [];
 
@@ -586,7 +591,7 @@ export function ChatSidebar() {
     setExpandedBranchGroups((previous) => (previous.has(groupId) ? previous : new Set(previous).add(groupId)));
   }, [activeChatId, activeChat?.groupId, branchTreesByGroup]);
 
-  // ── Folder grouping ──
+  // Folder grouping
   const modeFolders = useMemo(() => {
     const list = sortPanelFolders(
       (folders ?? []).filter((f) => f.mode === activeTab),
@@ -667,7 +672,7 @@ export function ChatSidebar() {
 
   // Unread counts and bubbles come from the server's list in AppShell (useChatUnreadHydration, #10065).
 
-  // ── Sync sidebar tab + folder with the currently active chat ──
+  // Sync sidebar tab + folder with the currently active chat
   // Covers: recent-chat clicks, page refresh, connected-chat switch,
   // scene navigation, notification bubbles, branch switch, import, etc.
   //
@@ -942,7 +947,7 @@ export function ChatSidebar() {
   );
   const activeModeHasChats = modeChats.length > 0;
 
-  // ── Folder handlers ──
+  // Folder handlers
   const handleCreateFolder = useCallback(async () => {
     const name = await promptNewFolderName(localizeUi);
     if (!name) return;
@@ -1102,7 +1107,7 @@ export function ChatSidebar() {
     onCancel: resetTouchDrag,
   });
 
-  // ── Batch actions ──
+  // Batch actions
   const handleBatchDelete = useCallback(async () => {
     if (selectedChatIds.size === 0) return;
     if (
@@ -1182,7 +1187,85 @@ export function ChatSidebar() {
     }
   }, [exitMultiSelect, localizeUi, modeFolders, moveChatMut, movingSelected, selectedChatIds]);
 
-  // ── Opening a chat — the row click and the nested branch rows share one path ──
+  // Bulk "Profile": Conversation and Roleplay only (Game has no profiles). Same list and order as Chat Settings.
+  const profileMode = activeTab === "game" ? null : activeTab;
+  const { data: bulkProfilesData } = useChatPresets(profileMode, { enabled: profileMode !== null });
+  const bulkProfiles = useMemo(() => (bulkProfilesData ?? []) as ChatPreset[], [bulkProfilesData]);
+  const bulkProfileItems = useProfilePickerItems(bulkProfiles);
+  const [profilePickerOpen, setProfilePickerOpen] = useState(false);
+  const [applyingProfile, setApplyingProfile] = useState(false);
+  const profileTriggerRef = useRef<HTMLButtonElement>(null);
+
+  const handleApplyProfileSelected = useCallback(
+    async (profileId: string) => {
+      const ids = [...selectedChatIds];
+      if (ids.length === 0 || applyingProfile) return;
+      const profileName = bulkProfileItems.find((item) => item.id === profileId)?.label ?? "";
+
+      const session = multiSelectSessionRef.current;
+      const choice = await showConfirmWithOptionDialog({
+        title: localizeUi("ui.layout.chatsidebar.applyProfileTitle", { profile: profileName, count: ids.length }),
+        message: localizeUi("ui.layout.chatsidebar.applyProfileMessage"),
+        option: { label: localizeUi("ui.layout.chatsidebar.applyProfileOption") },
+        confirmLabel: localizeUi("ui.layout.chatsidebar.applyProfileConfirm"),
+        tone: "accent",
+      });
+      if (!choice || multiSelectSessionRef.current !== session) return;
+      setApplyingProfile(true);
+      try {
+        // One chat at a time: a burst of parallel applies is too heavy.
+        const failedIds: string[] = [];
+        for (const chatId of ids) {
+          try {
+            await applyChatPreset.mutateAsync(
+              choice.option
+                ? { presetId: profileId, chatId }
+                : { presetId: profileId, chatId, keepModel: true, keepPromptPreset: true, keepPersona: true },
+            );
+          } catch {
+            failedIds.push(chatId);
+          }
+        }
+
+        if (failedIds.length > 0) {
+          if (multiSelectSessionRef.current === session) setSelectedChatIds(new Set(failedIds));
+          toast.error(
+            localizeUi("ui.layout.chatsidebar.applyProfilePartial", {
+              done: ids.length - failedIds.length,
+              total: ids.length,
+            }),
+          );
+          return;
+        }
+        toast.success(
+          localizeUi("ui.layout.chatsidebar.applyProfileDone", { profile: profileName, count: ids.length }),
+        );
+        if (multiSelectSessionRef.current === session) exitMultiSelect();
+      } finally {
+        setApplyingProfile(false);
+      }
+    },
+    [applyChatPreset, applyingProfile, bulkProfileItems, exitMultiSelect, localizeUi, selectedChatIds],
+  );
+
+  useEffect(() => {
+    if (!multiSelectMode) setProfilePickerOpen(false);
+  }, [multiSelectMode]);
+
+  const moveSelectedButton = (
+    <button
+      type="button"
+      onClick={() => void handleMoveSelected()}
+      disabled={selectedChatIds.size === 0 || modeFolders.length === 0 || movingSelected || applyingProfile}
+      className="mari-chrome-control flex-1 px-3 py-2 text-xs"
+      title={localizeUi("lorebook.editor.batch.move")}
+    >
+      <FolderInput size="0.75rem" />
+      {localizeUi("lorebook.editor.batch.move")}
+    </button>
+  );
+
+  // Opening a chat — the row click and the nested branch rows share one path
   const openChat = useCallback(
     async (chatId: string) => {
       if (hasAnyDetailOpen()) {
@@ -1210,8 +1293,8 @@ export function ChatSidebar() {
     [hasAnyDetailOpen, editorDirty, setActiveChatId, setSidebarOpen, localizeUi],
   );
 
-  // ── Chat row renderer (shared between unfiled + folder sections) ──
-  // ── Deleting one chat (a chat without branches, or a single branch row) ──
+  // Chat row renderer (shared between unfiled + folder sections)
+  // Deleting one chat (a chat without branches, or a single branch row)
   const confirmDeleteChat = async (chatId: string, name: string) => {
     if (
       await showConfirmDialog({
@@ -1226,7 +1309,7 @@ export function ChatSidebar() {
     }
   };
 
-  // ── Branch rows: one compact row per branch, each level hanging from its parent ──
+  // Branch rows: one compact row per branch, each level hanging from its parent
   // Rows arrive pre-order (a parent, then its whole subtree), so a row's subtree is the run of rows
   // after it that sit deeper. Nesting stops adding indent past MAX_BRANCH_NESTING so a long chain
   // still leaves the name readable on a phone.
@@ -1297,7 +1380,7 @@ export function ChatSidebar() {
       presenceNow,
     );
 
-    // ── Row liveness ──
+    // Row liveness
     // Exactly one subtitle, so rows never change height as these states come and go.
     // Precedence: typing > generating > notification > draft.
     // Reuses the list's existing 60s clock, so these tick without per-row timers.
@@ -1515,23 +1598,18 @@ export function ChatSidebar() {
 
               if (avatars.length === 1) {
                 const a = avatars[0]!;
-                return a.avatarUrl ? (
+                return (
                   <div className="relative h-7 w-7 flex-shrink-0 transition-transform group-active:scale-90">
-                    <span className="relative block h-7 w-7 overflow-hidden rounded-lg">
-                      <img
-                        src={avatarPreviewSrc(a.avatarUrl)}
-                        alt={a.name}
-                        className="h-full w-full object-cover"
-                        style={getAvatarCropStyle(a.avatarCrop)}
-                      />
-                    </span>
-                    {statusDot(a.conversationStatus)}
-                  </div>
-                ) : (
-                  <div className="relative h-7 w-7 flex-shrink-0 transition-transform group-active:scale-90">
-                    <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--secondary)] text-[0.625rem] font-bold text-[var(--muted-foreground)]">
-                      {a.name[0]}
-                    </div>
+                    <Avatar
+                      src={a.avatarUrl ? avatarPreviewSrc(a.avatarUrl) : null}
+                      alt={a.name}
+                      crop={a.avatarCrop}
+                      shape="rounded"
+                      className="h-7 w-7"
+                      fallbackFrameClassName="bg-[var(--secondary)]"
+                      fallbackClassName="text-[0.625rem] font-bold text-[var(--muted-foreground)]"
+                      fallback={a.name[0]}
+                    />
                     {statusDot(a.conversationStatus)}
                   </div>
                 );
@@ -1540,34 +1618,22 @@ export function ChatSidebar() {
               // Multiple characters — stacked avatars
               return (
                 <div className="relative h-7 w-7 flex-shrink-0 transition-transform group-active:scale-90">
-                  {avatars.slice(0, 2).map((a, i) =>
-                    a.avatarUrl ? (
-                      <span
-                        key={i}
-                        className={cn(
-                          "absolute h-5 w-5 overflow-hidden rounded-md ring-2 ring-[var(--sidebar-background)]",
-                          i === 0 ? "top-0 left-0 z-10" : "bottom-0 right-0",
-                        )}
-                      >
-                        <img
-                          src={avatarPreviewSrc(a.avatarUrl)}
-                          alt={a.name}
-                          className="h-full w-full object-cover"
-                          style={getAvatarCropStyle(a.avatarCrop)}
-                        />
-                      </span>
-                    ) : (
-                      <div
-                        key={i}
-                        className={cn(
-                          "absolute flex h-5 w-5 items-center justify-center rounded-md bg-[var(--secondary)] text-[0.5rem] font-bold text-[var(--muted-foreground)] ring-2 ring-[var(--sidebar-background)]",
-                          i === 0 ? "top-0 left-0 z-10" : "bottom-0 right-0",
-                        )}
-                      >
-                        {a.name[0]}
-                      </div>
-                    ),
-                  )}
+                  {avatars.slice(0, 2).map((a, i) => (
+                    <Avatar
+                      key={i}
+                      src={a.avatarUrl ? avatarPreviewSrc(a.avatarUrl) : null}
+                      alt={a.name}
+                      crop={a.avatarCrop}
+                      size="xs"
+                      className={cn(
+                        "absolute rounded-md ring-2 ring-[var(--sidebar-background)]",
+                        i === 0 ? "top-0 left-0 z-10" : "bottom-0 right-0",
+                      )}
+                      fallbackFrameClassName="bg-[var(--secondary)]"
+                      fallbackClassName="text-[0.5rem] font-bold text-[var(--muted-foreground)]"
+                      fallback={a.name[0]}
+                    />
+                  ))}
                   {statusDot(multiAvatarStatus)}
                 </div>
               );
@@ -1975,7 +2041,8 @@ export function ChatSidebar() {
                 {
                   label: localize(multiSelectMode ? "Cancel selection" : "Select chats"),
                   icon: <Check size="0.75rem" />,
-                  disabled: displayChats.length === 0,
+                  // Leaving select mode mid-apply would drop the chats a failed apply keeps selected.
+                  disabled: displayChats.length === 0 || applyingProfile,
                   onSelect: () => (multiSelectMode ? exitMultiSelect() : setMultiSelectMode(true)),
                 },
               ]}
@@ -2065,27 +2132,27 @@ export function ChatSidebar() {
         )}
 
         {displayChats.length === 0 && !isLoading && !chatsError && (
-          <div className="flex flex-col items-center gap-2 px-3 py-12 text-center">
-            <div className="mari-chrome-accent-soft-tile mari-accent-animated animate-float flex h-12 w-12 items-center justify-center rounded-2xl">
-              <ChatModeIcon mode={activeTab} size="1.25rem" />
-            </div>
-            <p className="mari-chrome-text-muted text-xs">
-              {t(
-                `navigation.chatSidebar.empty.${searchQuery.trim() || hasTagFilter ? "filtered" : "initial"}.${activeTab}`,
-              )}
-            </p>
-            <button
-              onClick={handleNewChatFromTab}
-              disabled={createChat.isPending}
-              className={cn(
-                "mari-chrome-control mari-chrome-control--compact mari-chat-mode-action mt-1",
-                activeModeConfig.logoModeClass,
-              )}
-            >
-              <span>+</span>
-              {t(`navigation.chatSidebar.new.${activeTab}`)}
-            </button>
-          </div>
+          <EmptyState
+            className="px-3 py-12"
+            icon={<ChatModeIcon mode={activeTab} size="1.25rem" />}
+            tileClassName="mari-chrome-accent-soft-tile mari-accent-animated"
+            message={t(
+              `navigation.chatSidebar.empty.${searchQuery.trim() || hasTagFilter ? "filtered" : "initial"}.${activeTab}`,
+            )}
+            action={
+              <button
+                onClick={handleNewChatFromTab}
+                disabled={createChat.isPending}
+                className={cn(
+                  "mari-chrome-control mari-chrome-control--compact mari-chat-mode-action mt-1",
+                  activeModeConfig.logoModeClass,
+                )}
+              >
+                <span>+</span>
+                {t(`navigation.chatSidebar.new.${activeTab}`)}
+              </button>
+            }
+          />
         )}
 
         <div className="stagger-children flex flex-col gap-0.5 px-1">
@@ -2142,7 +2209,7 @@ export function ChatSidebar() {
         </div>
       </div>
 
-      {/* ── Multi-select action bar ── */}
+      {/* Multi-select action bar */}
       {multiSelectMode && (
         <SelectionActionBar
           selectedCount={selectedChatIds.size}
@@ -2154,25 +2221,60 @@ export function ChatSidebar() {
               setSelectedChatIds(new Set(modeChats.map((chat) => chat.id)));
             }
           }}
-          extraAction={
-            <button
-              type="button"
-              onClick={() => void handleMoveSelected()}
-              disabled={selectedChatIds.size === 0 || modeFolders.length === 0 || movingSelected}
-              className="mari-chrome-control flex-1 px-3 py-2 text-xs"
-              title={localizeUi("lorebook.editor.batch.move")}
-            >
-              <FolderInput size="0.75rem" />
-              {localizeUi("lorebook.editor.batch.move")}
-            </button>
+          extraAction={profileMode === null ? moveSelectedButton : undefined}
+          secondaryActions={
+            profileMode === null ? undefined : (
+              <>
+                {moveSelectedButton}
+                <button
+                  ref={profileTriggerRef}
+                  type="button"
+                  data-bulk-profile-trigger=""
+                  aria-haspopup="dialog"
+                  aria-expanded={profilePickerOpen}
+                  onClick={() => setProfilePickerOpen((open) => !open)}
+                  disabled={selectedChatIds.size === 0 || applyingProfile || bulkProfiles.length === 0}
+                  className="mari-chrome-control flex-1 px-3 py-2 text-xs"
+                  title={localizeUi("chat.settingsProfile.label")}
+                >
+                  <SlidersHorizontal size="0.75rem" />
+                  {applyingProfile
+                    ? localizeUi("ui.layout.chatsidebar.applyingProfile")
+                    : localizeUi("chat.settingsProfile.label")}
+                </button>
+              </>
+            )
           }
           onExport={() => void handleBatchExport()}
           onDelete={handleBatchDelete}
           onDone={exitMultiSelect}
           deleteTone="accent"
+          busy={applyingProfile}
+          exportDisabled={applyingProfile}
+          deleteDisabled={applyingProfile}
           exporting={bulkExportChats.isPending}
           className="static mx-0"
         />
+      )}
+      {multiSelectMode && profilePickerOpen && !applyingProfile && selectedChatIds.size > 0 && (
+        <PickerWindow
+          title={localizeUi("chat.settingsProfile.label")}
+          anchorRef={profileTriggerRef}
+          onClose={() => setProfilePickerOpen(false)}
+        >
+          <PickerFolderList
+            items={bulkProfileItems}
+            folders={[]}
+            selectedIds={[]}
+            onToggle={(id) => {
+              setProfilePickerOpen(false);
+              void handleApplyProfileSelected(id);
+            }}
+            searchLabel={localizeUi("chat.wizard.select.search")}
+            emptyLabel={localizeUi("ui.characters.characterlibraryview.loading")}
+            noMatchesLabel={localizeUi("ui.lorebooks.linkedresourcepicker.noMatches")}
+          />
+        </PickerWindow>
       )}
 
       <ImportExportModal
@@ -2221,7 +2323,7 @@ export function ChatSidebar() {
         className="shrink-0 border-t border-[var(--border)]/40"
       />
 
-      {/* ── User Status Selector ── */}
+      {/* User Status Selector */}
       <UserStatusFooter
         showScheduleManager={activeTab === "conversation"}
         onOpenScheduleManager={() => setScheduleManagerOpen(true)}
@@ -2233,7 +2335,7 @@ export function ChatSidebar() {
         </Suspense>
       )}
 
-      {/* ── Delete Branch Modal ── */}
+      {/* Delete Branch Modal */}
       <Modal
         open={deleteTarget !== null}
         onClose={() => setDeleteTarget(null)}
@@ -2400,7 +2502,7 @@ function BranchRow({
   );
 }
 
-// ── FolderRow (self-contained state for menu/rename) ──
+// FolderRow (self-contained state for menu/rename)
 /** Whether a drag is over this folder itself rather than one of its subfolders. */
 function isInnermostFolder(event: { target: EventTarget; currentTarget: EventTarget }) {
   const node = event.target as Node;
@@ -2651,7 +2753,7 @@ function FolderRow({
   );
 }
 
-// ── Status config ──
+// Status config
 const STATUS_OPTIONS: Array<{
   value: UserStatus;
   label: string;
@@ -2709,15 +2811,9 @@ function UserStatusFooter({
   const ref = useRef<HTMLDivElement>(null);
   const activityInputRef = useRef<HTMLInputElement>(null);
 
-  // Close on click outside
-  useEffect(() => {
-    if (!open) return;
-    const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
+  // A press outside the footer, or Escape, closes the status menu. Escape closes it before the sidebar: with Escape off,
+  // the open menu would sit on top of the phone sheet's layer and the press would close nothing.
+  useDismiss(ref, open, () => setOpen(false), { back: false });
 
   const current = STATUS_OPTIONS.find((s) => s.value === userStatus) ?? STATUS_OPTIONS[0]!;
   const recentActivitySuggestions = useMemo(() => {

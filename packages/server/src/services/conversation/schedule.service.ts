@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Conversation: Schedule Service
-// ──────────────────────────────────────────────
 // Generates and manages weekly schedules for characters in Conversation mode.
 // Schedules are stored in chat metadata and drive the status system.
 
@@ -45,7 +43,7 @@ export type {
   WeekSchedule,
 };
 
-// ── Constants ──
+// Constants
 
 const DAYS = CONVERSATION_SCHEDULE_DAYS;
 const ROUTINE_SUMMARY_DEFAULT_MAX_TOKENS = 8192;
@@ -265,7 +263,7 @@ function getWeekScheduleTemperature(draftMode: WeekScheduleDraftMode): number {
   return 0.8;
 }
 
-// ── Schedule Generation ──
+// Schedule Generation
 
 /**
  * Generate a weekly schedule for a character using the LLM.
@@ -735,7 +733,7 @@ function inferStatusFromActivity(activity: string): ConversationPresenceStatus {
   return "online";
 }
 
-// ── Status Derivation ──
+// Status Derivation
 // getCurrentStatus / getActiveStatusOverride / getEffectiveCurrentStatus moved to
 // @marinara-engine/shared (utils/conversation-presence) — imported + re-exported above.
 
@@ -838,12 +836,17 @@ export function getDirectMessageDelay(
 }
 
 /**
- * Reduced delay when the user @mentions a character.
- * Acts as an urgent ping: idle characters respond almost immediately,
+ * Delay when the user @mentions a character. A delay set in the schedule's Advanced timing applies as it does to any
+ * reply (#10808). Otherwise the mention acts as an urgent ping: idle characters respond almost immediately,
  * DND characters respond faster (but not instantly — they're still busy).
  * Offline characters still won't respond (handled elsewhere).
  */
-export function getMentionDelay(status: ConversationPresenceStatus): number {
+export function getMentionDelay(
+  status: ConversationPresenceStatus,
+  schedule?: Pick<WeekSchedule, "idleResponseDelayMinutes" | "dndResponseDelayMinutes">,
+): number {
+  const overrideMinutes = getConfiguredResponseDelayMinutes(status, schedule);
+  if (overrideMinutes !== null) return overrideMinutes * 60 * 1000;
   switch (status) {
     case "online":
       return 0;

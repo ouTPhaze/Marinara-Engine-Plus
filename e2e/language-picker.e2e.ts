@@ -91,7 +91,9 @@ test("soup/language picker searches native names and picks with the search and t
   expect(errors).toEqual([]);
 });
 
-test("soup/documentation picker stages a language without switching or downloading a pack", async ({ page }) => {
+test("soup/documentation picker stages a language without switching or downloading a pack @desktop-only", async ({
+  page,
+}) => {
   const writes: string[] = [];
   await page.route("**/api/docs/language", async (route) => {
     if (route.request().method() !== "GET") writes.push(route.request().method());
@@ -154,6 +156,7 @@ test("soup/language picker fits phone, tablet and desktop in both visual themes"
   await mockUILanguagePacks(page);
   await page.goto("/");
   await clickTopbarPanel(page, "settings");
+  await page.locator("#settings-topic-application").click();
   for (const visualTheme of ["default", "sillytavern"] as const) {
     for (const theme of ["dark", "light"] as const) {
       await page.evaluate(

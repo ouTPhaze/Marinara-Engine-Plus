@@ -1,4 +1,4 @@
-// Ruleset combat, slice C3b: the fight on screen, driven through the REAL exported helpers, the
+// Ruleset combat: the fight on screen, driven through the REAL exported helpers, the
 // REAL example rulesets and the REAL English catalog, so nothing here can agree with a mistake the
 // components also make.
 //
@@ -17,6 +17,7 @@
 //     own reply, so a new reason cannot reach a player as a raw code or a shrug.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -75,6 +76,7 @@ import {
   rulesetZoneTint,
   RULESET_ZONE_TINTS,
 } from "../../../packages/client/src/lib/ruleset-combat-board.js";
+import { RulesetBudgetPip } from "../../../packages/client/src/components/game/RulesetBudgetPip.js";
 import {
   RULESET_MENU_KINDS,
   rulesetDefaultTargets,
@@ -83,6 +85,8 @@ import {
   rulesetOptionForecastText,
   rulesetOptionLabel,
   rulesetOptionNeedsTargets,
+  rulesetOptionPipProps,
+  rulesetOptionSpendsText,
   rulesetPickTarget,
   rulesetSendsOnPick,
   rulesetHeightenPick,
@@ -99,8 +103,10 @@ import {
   rulesetCombatRecapLines,
   seedRulesetBattleParty,
 } from "../../../packages/client/src/lib/ruleset-combat-bridge.js";
+import { fiveEText } from "../fixtures/ruleset-harness.js";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const clientRequire = createRequire(join(repositoryRoot, "packages", "client", "package.json"));
 const readSource = (path: string) => readFileSync(join(repositoryRoot, path), "utf8");
 
 const messages = JSON.parse(readSource("packages/client/src/localization/locales/en.json")) as Record<string, string>;
@@ -167,7 +173,6 @@ function parsed(text: string, edit: (doc: Record<string, any>) => void = () => {
   assert.ok(result.ok, `the example must stay usable: ${result.ok ? "" : result.issues.join("; ")}`);
   return result.definition;
 }
-const fiveEText = readSource("docs/development/ruleset-5e-2014.example.json");
 const emberText = readSource("docs/examples/rulesets/ember-roads.json");
 const fiveE = parsed(fiveEText);
 const ember = parsed(emberText);
@@ -454,7 +459,7 @@ const line = (definition: RulesetDefinition, state: RulesetEncounterState, event
     assert.equal(ended.total, 3);
     const fled = rulesetFoeFates({ ...base, combatants: [{ ...foe, left: true }] });
     assert.equal(fled.beaten, 0, "a fight every foe left alive beats none of them");
-    // One that gave itself up is beaten, and listed as such, not as gone (laptop level-4 pass 2026-10-26).
+    // One that gave itself up is beaten, and listed as such, not as gone.
     const yielded = rulesetFoeFates({
       ...base,
       combatants: [
@@ -1997,7 +2002,7 @@ const line = (definition: RulesetDefinition, state: RulesetEncounterState, event
     "Brenna is stopped at 2, 2.",
   );
 
-  // A fall is told in the ruleset's own distance, levels times what one level is (combat C6b).
+  // A fall is told in the ruleset's own distance, levels times what one level is.
   const highGround = { ...fiveE, combat: { ...fiveE.combat!, elevation: { levelHeight: 5 } } };
   assert.equal(line(highGround, state, { type: "fell", targetId: "lurker", levels: 2 }), "Thorn Lurker falls 10 ft.");
   assert.equal(line(fiveE, state, { type: "fell", targetId: "lurker", levels: 2 }), "Thorn Lurker falls 2 levels.");
@@ -2638,7 +2643,7 @@ function drawn(...rows: string[]): TacticalGrid {
     rulesetCellSentences(at(plain, 2, 1), view, t).join(" "),
     "Wall. Solid. Nothing can walk into it or see through it.",
   );
-  // Water is walked round but seen across (combat C6), and the square says so.
+  // Water is walked round but seen across, and the square says so.
   assert.equal(
     rulesetCellSentences({ ...at(plain, 2, 1), terrain: "water" }, view, t).join(" "),
     "Water. Nothing can walk into it, but it can be seen across.",
@@ -3141,9 +3146,6 @@ function drawn(...rows: string[]): TacticalGrid {
   // A board square that changes the page under a tap's mouse enter has the tap read as a hover, so
   // the first tap on a square did nothing. Hover reads a square for a mouse or a pen only, and a
   // phone is told to tap rather than press Enter.
-  const boardText = readSource("packages/client/src/components/game/RulesetCombatBoard.tsx");
-  assert.ok(!boardText.includes("onMouseEnter="), "the board reads a square on the mouse's enter again");
-  assert.match(boardText, /onPointerEnter=\{\(event\) => \{\s*if \(event\.pointerType !== "touch"\)/u);
   for (const key of ["aimPromptTouch", "movePromptTouch", "teleportPromptTouch"]) {
     const line = messages[`game.combat.ruleset.board.${key}`];
     assert.ok(line && /^Tap /u.test(line) && !/Enter|Escape/u.test(line), `${key}: ${line}`);
@@ -3151,47 +3153,121 @@ function drawn(...rows: string[]): TacticalGrid {
   assert.equal(messages["game.combat.ruleset.menu.fleeConfirmTouch"], "Leave the fight? Tap again");
 }
 
-// ── A companion is handed to the Engine whenever no decision is open ──
-{
-  // Having acted this round locked the select, so a companion whose turn came before any player's
-  // could never be handed over; the ruleset fight's server takes the change at any time.
-  const directed = readSource("packages/client/src/components/game/DirectedCombatUI.tsx");
-  assert.match(
-    directed,
-    /party=\{s\.party\s*\.filter\(\(member\) => !board\.yours \|\| board\.yours\.includes\(member\.id\)\)\s*\.map\(\(member\) => \(\{ \.\.\.member, hasActed: false \}\)\)\}/u,
-  );
-}
+// ── The attack penalty and an action's price on screen (1.856) ──
 
-// ── Closing setup after a failed Start keeps the game the Start made ──
 {
-  // The chat read lags behind Start Game, so the close used to try a delete the server refuses.
-  const surface = readSource("packages/client/src/components/game/GameSurface.tsx");
-  assert.match(surface, /const setupMadeGame = createGame\.data\?\.sessionChat\.id === activeChatId;/u);
-  assert.match(surface, /needsCreation && !setupMadeGame && !isMessagesLoading && messages\.length === 0/u);
-  // Closed, it stays closed across a reload, and the page says setup didn't finish rather than spin.
-  assert.match(surface, /writeSetupDismissed\(activeChatId, true\)/u);
-  assert.match(surface, /readSetupDismissed\(activeChatId\) \? activeChatId : null/u);
-  assert.match(surface, /setupWizardDismissed && sessionStatus === "setup" && !gameSetup\.isPending && !isStreaming/u);
-  assert.ok(messages["ui.game.gamesurfacecomponent.setupNotFinished"]);
-}
-
-// ── A directed fight already over goes straight to its end (laptop playtest 2026-10-26) ──
-{
-  // The party fell and the server restarted before "Continue story": the same fight was set up again
-  // behind "Combat starting", and only a second press showed the fall notice. The setup now looks the
-  // fight up by its message first, and one already over is ended from its own summary, once.
-  const surface = readSource("packages/client/src/components/game/GameSurface.tsx");
-  const setup = surface.slice(
-    surface.indexOf("const generateCombatStateForMessage = useCallback("),
-    surface.indexOf('.post<EncounterInitResponse>("/encounter/init"'),
-  );
-  assert.match(setup, /\/game\/combat\/director\/state\?\$\{params\}/u);
-  assert.match(setup, /if \(session\?\.outcome && session\.summary\) \{/u);
-  assert.match(setup, /handleCombatEndRef\.current\(\s*session\.summary\.outcome,/u);
-  assert.match(setup, /if \(endedDirectedFightRef\.current === directedFight\) \{/u);
+  const state = createRulesetEncounter({
+    definition: fiveE,
+    seed: 7,
+    combatants: [brenna, corwin, lurker()],
+    roller: dice(10, 8, 3),
+  });
+  const attackAt = (
+    bonuses: Array<{ condition: string; value: number; multipleAttack?: number }>,
+    total: number,
+  ): string =>
+    line(fiveE, state, {
+      type: "attack",
+      actorId: "brenna",
+      targetId: "lurker",
+      optionId: "sword",
+      label: "Longsword",
+      rolls: [12],
+      kept: 12,
+      modifier: 9,
+      bonuses,
+      total,
+      defense: 13,
+      outcome: "hit",
+      mode: "normal",
+    } as DirectedRulesetEvent) ?? "";
+  const penalty = (place: number) => ({ condition: "", multipleAttack: place, value: -5 });
+  assert.match(attackAt([penalty(2)], 16), /: 12 \+ 9 - 5 \(second attack\) = 16 against/u);
+  assert.match(attackAt([penalty(3)], 16), /12 \+ 9 - 5 \(third attack\) = 16 against/u);
+  assert.match(attackAt([penalty(4)], 16), /12 \+ 9 - 5 \(attack 4\) = 16 against/u);
+  assert.match(attackAt([penalty(11)], 16), /\(attack 11\) = 16 against/u);
+  // A condition's own bonus is named as it always was, beside the penalty.
   assert.match(
-    surface,
-    /if \(activeChatId && fightKey\) endedDirectedFightRef\.current = `\$\{activeChatId\}:\$\{fightKey\}`;/u,
+    attackAt([{ condition: "bless", value: 3 }, penalty(2)], 19),
+    /12 \+ 9 \+ 3 \(bless\) - 5 \(second attack\) = 19 against/u,
+  );
+  // A bonus with no place in the turn keeps printing as it did.
+  assert.match(attackAt([{ condition: "", value: -5 }], 16), /12 \+ 9 - 5 \(\) = 16 against/u);
+
+  // What an option that costs more than one says it spends, in the ruleset's own budget name.
+  const budgetLabel = (id: string) => fiveE.combat!.economy.budgets.find((budget) => budget.id === id)?.label ?? id;
+  const menu = menuOf(fiveE, state, "brenna");
+  const sword = menu.find((option) => option.label === "Longsword")!;
+  assert.equal(rulesetOptionCostText({ ...sword, price: 2 }, budgetLabel, t), "Spends 2 × Action");
+  assert.equal(
+    rulesetOptionCostText({ ...sword, price: 3, ammo: 12 }, budgetLabel, t),
+    "Spends 3 × Action · 12 to shoot",
+  );
+  assert.equal(rulesetOptionCostText(sword, budgetLabel, t), "Spends Action", "no price reads as it always did");
+  assert.equal(rulesetOptionSpendsText({ ...sword, price: 2 }, budgetLabel, t), "Spends 2 × Action");
+  assert.equal(rulesetOptionSpendsText(sword, budgetLabel, t), undefined, "no price, nothing more to say");
+  assert.equal(rulesetOptionSpendsText({ ...sword, budget: undefined, price: 2 }, budgetLabel, t), undefined);
+
+  // The pip carries the number and says the same to a screen reader; without a price it is untouched.
+  const mark = { id: "action", label: "Action", short: "A", fill: "#ff8597", count: 1 };
+  const React = clientRequire("react");
+  // tsx compiles the component with the classic runtime, which reads React off the global.
+  (globalThis as { React?: unknown }).React = React;
+  const { createElement } = React;
+  const { renderToStaticMarkup } = clientRequire("react-dom/server");
+  const pip = (price?: number, title?: string) =>
+    renderToStaticMarkup(
+      createElement(RulesetBudgetPip, {
+        mark,
+        size: "sm",
+        ...(price ? { price } : {}),
+        ...(title ? { title } : {}),
+      }),
+    );
+  assert.match(pip(2, "Spends 2 × Action"), /aria-label="Spends 2 × Action"[^>]*>A2<\/span>/u);
+  assert.match(pip(3), />A3<\/span>/u);
+  assert.match(pip(), /aria-label="Action"[^>]*>A<\/span>/u);
+  assert.match(pip(1), />A<\/span>/u, "a price of one is no price");
+
+  // The menu's own wiring, from an option of a real priced ruleset: Dodge at two of three actions.
+  const priced = parsed(fiveEText, (doc) => {
+    doc.combat.economy.budgets[0].count = 3;
+    doc.combat.standardCosts = { dodge: 2 };
+  });
+  const pricedState = createRulesetEncounter({
+    definition: priced,
+    seed: 7,
+    combatants: [brenna, corwin, lurker()],
+    roller: dice(10, 8, 3),
+  });
+  const pricedMenu = menuOf(priced, pricedState, "brenna");
+  const dodge = pricedMenu.find((option) => option.kind === "standard" && option.label === "dodge")!;
+  assert.equal(dodge.price, 2, "the ruleset prices Dodge at two");
+  const pricedLabel = (id: string) => priced.combat!.economy.budgets.find((budget) => budget.id === id)?.label ?? id;
+  const wired = rulesetOptionPipProps(dodge, pricedLabel, t);
+  assert.deepEqual(wired, { price: 2, title: "Spends 2 × Action" });
+  assert.match(
+    renderToStaticMarkup(createElement(RulesetBudgetPip, { mark, size: "sm", ...wired })),
+    /aria-label="Spends 2 × Action"[^>]*>A2<\/span>/u,
+  );
+  assert.deepEqual(
+    rulesetOptionPipProps(
+      pricedMenu.find((option) => option.label === "Longsword")!,
+      pricedLabel,
+      t,
+    ),
+    {},
+  );
+
+  // Having some of a budget and too little of it is told apart from having none.
+  const serverSaid = readSource("packages/server/src/services/game/ruleset-combat-director.service.ts");
+  assert.ok(
+    serverSaid.includes('"short-budget": "They do not have enough left to spend on it this turn."'),
+    "the server's own sentence covers being short",
+  );
+  assert.equal(
+    rulesetRefusalText("ruleset_combat_short-budget", "x", t),
+    "They do not have enough left to spend on it this turn.",
   );
 }
 

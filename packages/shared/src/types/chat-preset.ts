@@ -1,7 +1,5 @@
-// ──────────────────────────────────────────────
 // Chat Settings Profile Types
 // Legacy exported type names retain "ChatPreset" for storage/API compatibility.
-// ──────────────────────────────────────────────
 // Reusable bundles of chat settings that the user can apply as defaults
 // when creating new chats. One "active" profile per chat mode determines
 // the starting state for any newly created chat in that mode.
@@ -104,6 +102,10 @@ export const CHAT_PRESET_EXCLUDED_METADATA_KEYS: readonly string[] = [
   "scheduleWeekStart",
   "spotifyRecentTracks",
   "autonomousUnreadCount",
+  "autonomousExchangeRunsUnseen", // Character Exchange caps (#10835): per-chat counters
+  "autonomousExchangeRunsSinceUserMessage",
+  // "Follow roleplay time" belongs to one linked Conversation (#10811).
+  "conversationFollowRoleplayTime",
   "autonomousUnreadCharacterIds",
   "autonomousUnreadAt",
   "sceneOriginChatId",

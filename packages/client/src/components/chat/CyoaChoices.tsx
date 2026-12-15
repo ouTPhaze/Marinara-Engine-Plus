@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// CYOA Choices — interactive choice buttons after assistant messages
-// ──────────────────────────────────────────────
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Compass, Dices, Pencil, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { useChat, useUpdateChatMetadata, useUpdateMessageExtra } from "../../hooks/use-chats";

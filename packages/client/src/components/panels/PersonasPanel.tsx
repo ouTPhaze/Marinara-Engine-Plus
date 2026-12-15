@@ -1,14 +1,15 @@
 import { useLibraryFolderDrag } from "../../hooks/use-library-folder-drag";
 import { useAsideOpener } from "../../hooks/use-panel-aside";
 import { useLibraryOrder } from "../../hooks/use-library-order";
+import { useContextMenu } from "../../hooks/use-context-menu";
+import { useMoveCard } from "../../hooks/use-move-card";
+import { ContextMenu, type ContextMenuItem } from "../ui/ContextMenu";
 import { TagFilterActiveChips, TagFilterPicker } from "../ui/TagFilterPicker";
 import { matchesTagFilter, type TagMatchMode } from "../../lib/tag-filter";
-// ──────────────────────────────────────────────
-// Panel: User Personas
-// ──────────────────────────────────────────────
 import { useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { AvatarImage } from "../characters/AvatarImage";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import {
   fetchAllPersonaPages,
   flattenPersonaPages,
@@ -30,14 +31,14 @@ import {
   User,
   VenetianMask,
   Camera,
-  ChevronRight,
   Copy,
   Check,
   FolderInput,
-  FolderPlus,
   UserMinus,
   Bot,
   Hash,
+  Upload,
+  ArrowRightLeft,
 } from "lucide-react";
 import {
   confirmNonEmptyFolderDelete,
@@ -47,14 +48,7 @@ import {
   promptNewSubfolderName,
   showConfirmDialog,
 } from "../../lib/app-dialogs";
-import {
-  checkFolderNest,
-  folderTree,
-  MAX_FOLDER_DEPTH,
-  nestFolders,
-  withFolderDescendants,
-} from "../../lib/folder-tree";
-import { handleFolderRenameKeyDown, useFolderRenameGesture } from "../../hooks/use-folder-rename-gesture";
+import { checkFolderNest, folderTree, nestFolders, withFolderDescendants } from "../../lib/folder-tree";
 import { useTouchFolderDrag } from "../../hooks/use-touch-folder-drag";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
 import { api } from "../../lib/api-client";
@@ -64,11 +58,13 @@ import { CharacterExportPicker, ImportExportModal } from "../modals/ImportExport
 import { SelectionActionBar } from "../ui/SelectionActionBar";
 import { SmoothFolderContent } from "../ui/SmoothFolderContent";
 import { buildFolderCollapseActions, LibraryToolbar, useFolderExpansion } from "../ui/LibraryToolbar";
+import { LibraryFolderHeader } from "../ui/LibraryFolderHeader";
 import { useTranslation as useUiTranslation } from "react-i18next";
 import { PanelLoadMoreBar } from "./PanelLoadMoreBar";
 import { PanelVirtualList } from "./PanelVirtualList";
 import { usePanelListColumns } from "../layout/panel-layout";
 import { PanelListSkeleton } from "../ui/PanelStates";
+import { EmptyState } from "../ui/EmptyState";
 import {
   formatCardLibraryMeta,
   getCardLibrarySummary,
@@ -85,6 +81,8 @@ import {
   type Persona,
 } from "@marinara-engine/shared";
 import { avatarPreviewSrc } from "../../lib/avatar-preview";
+import { readBlobAsDataUrl } from "../../lib/read-file";
+import { COARSE_POINTER_QUERY, PHONE_LAYOUT_QUERY, useMatchMedia } from "../../hooks/use-match-media";
 
 type PersonaGroupRow = {
   id: string;
@@ -119,31 +117,6 @@ function getPersonaPreviewMetadata(p: Persona): string | null {
   return parts.length > 0 ? parts.join(", ") : null;
 }
 
-function useTouchSafePersonaDragMode() {
-  const readTouchSafeMode = useCallback(() => {
-    if (typeof window === "undefined") return false;
-    return window.matchMedia("(pointer: coarse)").matches || window.matchMedia("(max-width: 767px)").matches;
-  }, []);
-  const [touchSafeMode, setTouchSafeMode] = useState(readTouchSafeMode);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const coarsePointerQuery = window.matchMedia("(pointer: coarse)");
-    const mobileViewportQuery = window.matchMedia("(max-width: 767px)");
-    const update = () => setTouchSafeMode(readTouchSafeMode());
-
-    update();
-    coarsePointerQuery.addEventListener("change", update);
-    mobileViewportQuery.addEventListener("change", update);
-    return () => {
-      coarsePointerQuery.removeEventListener("change", update);
-      mobileViewportQuery.removeEventListener("change", update);
-    };
-  }, [readTouchSafeMode]);
-
-  return touchSafeMode;
-}
-
 export function PersonasPanel() {
   // #10024: a wide floating window lays the rows out in columns.
   const listColumns = usePanelListColumns();
@@ -152,6 +125,7 @@ export function PersonasPanel() {
   const { t: localizeUi } = useUiTranslation();
   const deletePersona = useDeletePersona();
   const duplicatePersona = useDuplicatePersona();
+  const moveCard = useMoveCard();
   const updatePersona = useUpdatePersona();
   const uploadAvatar = useUploadPersonaAvatar();
   const { data: personaGroupsRaw } = usePersonaGroups();
@@ -174,6 +148,10 @@ export function PersonasPanel() {
   const [excludedTags, setExcludedTags] = useState<string[]>([]);
   const [tagMode, setTagMode] = useState<TagMatchMode>("all");
   const [selectionMode, setSelectionMode] = useState(false);
+  const personaContextMenu = useContextMenu<{ id: string; name: string }>({
+    surface: "library",
+    disabled: selectionMode,
+  });
   const [selectedPersonaIds, setSelectedPersonaIds] = useState<Set<string>>(new Set());
   const [exportingSelected, setExportingSelected] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
@@ -199,12 +177,11 @@ export function PersonasPanel() {
     [personaGroupsRaw],
   );
   const folderExpansion = useFolderExpansion(groupIds);
-  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
-  const [editGroupName, setEditGroupName] = useState("");
   const [draggedPersonaId, setDraggedPersonaId] = useState<string | null>(null);
   const suppressPersonaClickRef = useRef(false);
-  const handleFolderRenameGesture = useFolderRenameGesture();
-  const touchSafePersonaDragMode = useTouchSafePersonaDragMode();
+  const coarsePointer = useMatchMedia(COARSE_POINTER_QUERY);
+  const phoneLayout = useMatchMedia(PHONE_LAYOUT_QUERY);
+  const touchSafePersonaDragMode = coarsePointer || phoneLayout;
   const nativePersonaDragEnabled = !touchSafePersonaDragMode;
 
   useEffect(() => {
@@ -251,16 +228,16 @@ export function PersonasPanel() {
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (!file || !avatarTargetId) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = reader.result as string;
-        uploadAvatar.mutate({
-          id: avatarTargetId,
-          avatar: dataUrl,
-          filename: `persona-${avatarTargetId}-${Date.now()}.${file.name.split(".").pop()}`,
-        });
-      };
-      reader.readAsDataURL(file);
+      // A file that can't be read uploads nothing.
+      void readBlobAsDataUrl(file).then(
+        (dataUrl) =>
+          uploadAvatar.mutate({
+            id: avatarTargetId,
+            avatar: dataUrl,
+            filename: `persona-${avatarTargetId}-${Date.now()}.${file.name.split(".").pop()}`,
+          }),
+        () => undefined,
+      );
       e.target.value = "";
     },
     [avatarTargetId, uploadAvatar],
@@ -367,16 +344,6 @@ export function PersonasPanel() {
     if (!name) return;
     createPGroup.mutate({ name, personaIds: [] });
   }, [createPGroup, localizeUi]);
-
-  const handleRenameGroup = useCallback(
-    (groupId: string) => {
-      const name = editGroupName.trim();
-      if (name) updatePGroup.mutate({ id: groupId, name });
-      setEditingGroupId(null);
-      setEditGroupName("");
-    },
-    [editGroupName, updatePGroup],
-  );
 
   const handleDeleteGroup = useCallback(
     async (group: ParsedPersonaGroupRow) => {
@@ -637,12 +604,105 @@ export function PersonasPanel() {
           exitSelectionMode();
         }
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : localizeUi("ui.folders.moveFailed"));
+        toastError(error, localizeUi("ui.folders.moveFailed"));
       }
     } finally {
       setMovingSelected(false);
     }
   }, [exitSelectionMode, localizeUi, movePersonasToFolder, movingSelected, parsedGroups, selectedPersonaIds]);
+
+  const buildPersonaMenuItems = useCallback(
+    ({ id, name }: { id: string; name: string }): ContextMenuItem[] => [
+      {
+        label: localizeUi("ui.contextMenu.moveToFolder"),
+        icon: <FolderInput size="0.75rem" />,
+        onSelect: () => {
+          void (async () => {
+            try {
+              const targetFolderId = await promptMoveToFolder({
+                folders: parsedGroups,
+                message: localizeUi("ui.folders.chooseFolderForItems", { count: 1 }),
+                onCreateFolder: async () => {
+                  const folderName = await promptNewFolderName(localizeUi);
+                  if (!folderName) return null;
+                  const oldGroups = parsedGroups.filter((g) => g.memberIds.includes(id));
+                  await createPGroup.mutateAsync({ name: folderName, personaIds: [id] });
+                  await Promise.all(
+                    oldGroups.map((g) =>
+                      updatePGroup.mutateAsync({
+                        id: g.id,
+                        personaIds: g.memberIds.filter((pid) => pid !== id),
+                      }),
+                    ),
+                  );
+                  return null;
+                },
+              });
+              if (targetFolderId === undefined) return;
+              await movePersonasToFolder([id], targetFolderId);
+            } catch (error) {
+              toastError(error, localizeUi("ui.folders.moveFailed"));
+            }
+          })();
+        },
+      },
+      {
+        label: localizeUi("ui.personas.personaeditor.exportPersona"),
+        icon: <Upload size="0.75rem" />,
+        onSelect: () => {
+          setPendingExportIds([id]);
+          setExportDialogOpen(true);
+        },
+      },
+      {
+        label: localizeUi("ui.cards.move.toCharacters"),
+        icon: <ArrowRightLeft size="0.75rem" />,
+        onSelect: () => void moveCard({ id, name, from: "persona" }),
+      },
+      {
+        label: localizeUi("ui.presets.sectionstab.duplicate"),
+        icon: <Copy size="0.75rem" />,
+        onSelect: () => {
+          duplicatePersona.mutate(id, {
+            onSuccess: () => {
+              toast.success(localizeUi("ui.panels.characterspanel.duplicatedValue1", { value1: name }));
+            },
+          });
+        },
+      },
+      {
+        label: localizeUi("lorebook.editor.batch.delete"),
+        icon: <Trash2 size="0.75rem" />,
+        destructive: true,
+        dividerBefore: true,
+        onSelect: () => {
+          void (async () => {
+            if (
+              !(await showConfirmDialog({
+                title: localizeUi("ui.panels.personaspanel.deletePersona"),
+                message: localizeUi("ui.panels.characterspanel.deleteValue1ThisCannotBeUndone", { value1: name }),
+                confirmLabel: localizeUi("lorebook.editor.batch.delete"),
+                tone: "destructive",
+              }))
+            ) {
+              return;
+            }
+            deletePersona.mutate(id);
+          })();
+        },
+      },
+    ],
+    [
+      createPGroup,
+      deletePersona,
+      duplicatePersona,
+      localizeUi,
+      moveCard,
+      movePersonasToFolder,
+      parsedGroups,
+      updatePGroup,
+    ],
+  );
 
   const toggleSelection = useCallback((personaId: string) => {
     setSelectedPersonaIds((prev) => {
@@ -750,7 +810,6 @@ export function PersonasPanel() {
     if (folderFilterActive && folderCount === 0) return null;
     const isExpanded = (folderFilterActive && folderCount > 0) || folderExpansion.isExpanded(group.id);
     const renderableMemberIds = folderMemberIds.filter((pid) => personaMap.has(pid));
-    const isEditing = editingGroupId === group.id;
     const subfolders = groupTree
       .childrenOf(group.id)
       .filter((child) => !folderFilterActive || (folderCounts.get(child.id) ?? 0) > 0);
@@ -773,130 +832,18 @@ export function PersonasPanel() {
         }}
         className="flex flex-col rounded-lg transition-colors"
       >
-        {/* Folder header */}
-        <div
-          data-drag-surface
-          role="button"
-          tabIndex={0}
-          aria-expanded={isExpanded}
-          aria-label={localizeUi("ui.panels.agentspanel.value1FolderValue2DoubleTapOrPressF2To", {
-            value1: isExpanded
-              ? localizeUi("ui.panels.ttsconfigcard.collapse")
-              : localizeUi("ui.panels.ttsconfigcard.expand"),
-            value2: group.name,
-          })}
-          title={localizeUi("ui.panels.backgroundpicker.doubleClickDoubleTapOrPressF2ToRename")}
-          className="group relative flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 transition-all hover:bg-[var(--sidebar-accent)]/40 max-md:pr-28 [@media(pointer:coarse)]:pr-28"
-          onClick={(event) =>
-            handleFolderRenameGesture(group.id, event, {
-              onSingleClick: () => folderExpansion.toggle(group.id),
-              onRename: () => {
-                setEditingGroupId(group.id);
-                setEditGroupName(group.name);
-              },
-            })
-          }
-          onKeyDown={(event) => {
-            if (event.target !== event.currentTarget) return;
-            handleFolderRenameKeyDown(event, {
-              onSingleClick: () => folderExpansion.toggle(group.id),
-              onRename: () => {
-                setEditingGroupId(group.id);
-                setEditGroupName(group.name);
-              },
-            });
-          }}
-        >
-          <ChevronRight
-            size="0.75rem"
-            className={cn(
-              "mari-chrome-accent-icon mari-accent-animated shrink-0 transition-transform duration-200 ease-out",
-              isExpanded && "rotate-90",
-            )}
-          />
-          <div className="min-w-0 flex-1">
-            {isEditing ? (
-              <input
-                autoFocus
-                value={editGroupName}
-                onChange={(e) => setEditGroupName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") e.currentTarget.blur();
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    setEditingGroupId(null);
-                    setEditGroupName("");
-                  }
-                }}
-                onClick={(e) => e.stopPropagation()}
-                onBlur={() => handleRenameGroup(group.id)}
-                className="w-full rounded bg-transparent px-1 py-0.5 text-xs font-medium outline-none ring-1 ring-emerald-400/30"
-              />
-            ) : (
-              <>
-                <div className="truncate text-xs font-medium text-[var(--muted-foreground)]">{group.name}</div>
-              </>
-            )}
-          </div>
-          {folderCount > 0 && (
-            <span
-              data-folder-item-count="inline"
-              className="shrink-0 text-[0.5625rem] text-[var(--muted-foreground)] max-md:hidden [@media(pointer:coarse)]:hidden"
-            >
-              {folderCount}
-            </span>
-          )}
-
-          <div
-            data-folder-actions
-            className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 shrink-0 items-center gap-0.5 rounded-lg bg-[var(--sidebar)] px-1 py-0.5 opacity-0 shadow-sm ring-1 ring-[var(--border)] transition-opacity group-hover:opacity-100 [@media(pointer:fine)]:group-focus-within:opacity-100 max-md:opacity-100 [@media(pointer:coarse)]:opacity-100 group-hover:[&_button]:pointer-events-auto [@media(pointer:fine)]:group-focus-within:[&_button]:pointer-events-auto max-md:[&_button]:pointer-events-auto [@media(pointer:coarse)]:[&_button]:pointer-events-auto"
-          >
-            {folderCount > 0 && (
-              <span
-                data-folder-item-count="actions"
-                className="hidden px-1 text-[0.5625rem] text-[var(--muted-foreground)] max-md:inline [@media(pointer:coarse)]:inline"
-              >
-                {folderCount}
-              </span>
-            )}
-            {groupTree.depthOf(group.id) < MAX_FOLDER_DEPTH - 1 && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void handleCreateSubfolder(group);
-                }}
-                className="mari-chrome-control mari-chrome-control--small p-1"
-                title={localizeUi("ui.folders.newSubfolder")}
-                aria-label={localizeUi("ui.folders.newSubfolder")}
-              >
-                <FolderPlus size="0.6875rem" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleMoveFolder(group);
-              }}
-              className="mari-chrome-control mari-chrome-control--small p-1"
-              title={localizeUi("ui.folders.moveFolder")}
-              aria-label={localizeUi("ui.folders.moveFolder")}
-            >
-              <FolderInput size="0.6875rem" />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleDeleteGroup(group);
-              }}
-              className="mari-chrome-control mari-chrome-control--small p-1"
-              title={localizeUi("ui.panels.backgroundpicker.deleteFolder")}
-            >
-              <Trash2 size="0.6875rem" />
-            </button>
-          </div>
-        </div>
+        <LibraryFolderHeader
+          tone="personas"
+          folder={group}
+          expanded={isExpanded}
+          onToggle={() => folderExpansion.toggle(group.id)}
+          count={folderCount}
+          depth={groupTree.depthOf(group.id)}
+          onRename={(name) => updatePGroup.mutate({ id: group.id, name })}
+          onCreateSubfolder={() => void handleCreateSubfolder(group)}
+          onMove={() => void handleMoveFolder(group)}
+          onDelete={() => void handleDeleteGroup(group)}
+        />
 
         {/* Expanded member list */}
         <SmoothFolderContent
@@ -964,6 +911,7 @@ export function PersonasPanel() {
                     }}
                     draggable={nativePersonaDragEnabled}
                     onContextMenu={(event) => {
+                      if (personaContextMenu.open(event, { id: pid, name: p.name })) return;
                       if (touchSafePersonaDragMode) event.preventDefault();
                     }}
                     onDragStart={(event) => {
@@ -1201,14 +1149,11 @@ export function PersonasPanel() {
       {isLoading && <PanelListSkeleton rows={2} rowClassName="h-16 rounded-xl" />}
 
       {!isLoading && list.length === 0 && (
-        <div className="flex flex-col items-center gap-2 py-8 text-center">
-          <div className="animate-float flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400/20 to-teal-500/20">
-            <VenetianMask size="1.25rem" className="text-emerald-400" />
-          </div>
-          <p className="mari-chrome-text-muted text-xs">
-            {localizeUi("ui.panels.personaspanel.noPersonasYetCreateOne")}
-          </p>
-        </div>
+        <EmptyState
+          icon={<VenetianMask size="1.25rem" className="text-emerald-400" />}
+          tileClassName="bg-gradient-to-br from-emerald-400/20 to-teal-500/20"
+          message={localizeUi("ui.panels.personaspanel.noPersonasYetCreateOne")}
+        />
       )}
 
       {draggedPersonaId && (
@@ -1299,6 +1244,7 @@ export function PersonasPanel() {
               }}
               draggable={nativePersonaDragEnabled}
               onContextMenu={(event) => {
+                if (personaContextMenu.open(event, { id: persona.id, name: persona.name })) return;
                 if (touchSafePersonaDragMode) event.preventDefault();
               }}
               onDragStart={(event) => {
@@ -1535,6 +1481,15 @@ export function PersonasPanel() {
         }}
         onSelect={(format) => void handleExportSelected(format, pendingExportIds ?? undefined)}
       />
+      {personaContextMenu.menu && (
+        <ContextMenu
+          x={personaContextMenu.menu.x}
+          y={personaContextMenu.menu.y}
+          targetDocument={personaContextMenu.menu.targetDocument}
+          onClose={personaContextMenu.close}
+          items={buildPersonaMenuItems(personaContextMenu.menu.data)}
+        />
+      )}
     </div>
   );
 }

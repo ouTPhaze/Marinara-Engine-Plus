@@ -14,19 +14,7 @@ import {
   ROLEPLAY_DEFAULT_VIDEO_FIRST_FRAME,
   VIDEO_FIRST_FRAMES,
 } from "@marinara-engine/shared";
-import {
-  Activity,
-  AlertTriangle,
-  ChevronRight,
-  Feather,
-  Plus,
-  Puzzle,
-  Radar,
-  Settings2,
-  Sparkles,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Activity, AlertTriangle, Feather, Plus, Puzzle, Radar, Settings2, Sparkles, Trash2, X } from "lucide-react";
 import {
   AgentCategorySection,
   AgentChoiceSelect,
@@ -50,7 +38,11 @@ import { AdvancedHtmlSettings } from "./AdvancedHtmlSettings";
 import { KnowledgeAgentSettingsCard } from "./KnowledgeAgentSettingsCard";
 import { LorebookKeeperSettings } from "./LorebookKeeperSettings";
 import { Select } from "../../../components/ui/Select";
-import type { MusicProvider } from "../../../components/chat/AgentAddSetupFields";
+import {
+  DEFAULT_PROSE_GUARDIAN_AVOID,
+  DEFAULT_PROSE_GUARDIAN_BANNED_WORDS,
+  type MusicProvider,
+} from "../../../components/chat/AgentAddSetupFields";
 import { NeedsModelChip } from "../../../components/connections/NeedsModelChip";
 import { RoleplayCommandsSettings } from "./RoleplayCommandsSettings";
 import { PictureCheckFields } from "../PictureCheckFields";
@@ -65,18 +57,13 @@ import type { useConnections } from "../../../hooks/use-connections";
 import type { CharacterDisplayInfo } from "../../../lib/character-display";
 import type { CastCardLike } from "../sections/cast-shared";
 import { type AgentSettingsRenderers } from "./agent-settings-renderers";
-import {
-  type ChatAgents,
-  DEFAULT_PROSE_GUARDIAN_AVOID,
-  DEFAULT_PROSE_GUARDIAN_BANNED_WORDS,
-  getAgentSettingsMenuId,
-  type UseChatAgentsOptions,
-} from "./use-chat-agents";
+import { type ChatAgents, getAgentSettingsMenuId, type UseChatAgentsOptions } from "./use-chat-agents";
 import { Spinner } from "../../../components/ui/Spinner";
 import {
   AgentSuiteButton,
   EnableAgentsSwitch,
   getMusicProviderLabel,
+  useMusicProviderChoices,
   NoAgentsDownloaded,
 } from "./agents-section-parts";
 
@@ -136,6 +123,7 @@ export function RoleplayAgentsSection({
   setShowAgentSuiteModal,
 }: RoleplayAgentsSectionProps) {
   const { t: localizeUi } = useUiTranslation();
+  const musicProviderChoices = useMusicProviderChoices();
   const { t } = useTranslation();
   const {
     activeGeneration,
@@ -290,7 +278,7 @@ export function RoleplayAgentsSection({
               className="rounded-lg bg-[var(--background)]/45 px-2.5 py-2 ring-1 ring-[var(--border)]"
             >
               <div className="mb-1.5 flex items-center gap-1.5 text-[0.625rem] font-medium text-[var(--muted-foreground)]">
-                <ChevronRight size="0.6875rem" className="shrink-0" />
+                {/* A plain heading with no chevron: the menus below are always shown, so nothing here expands. */}
                 <span>{localizeUi("ui.chat.chatsettingsdrawer.agentMenus")}</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -963,7 +951,7 @@ export function RoleplayAgentsSection({
                 <AgentSettingsSegmentedControl<MusicProvider>
                   value={musicPlayerSource}
                   columns={3}
-                  options={(["spotify", "youtube", "custom"] as const).map((provider) => ({
+                  options={musicProviderChoices.map((provider) => ({
                     id: provider,
                     label: getMusicProviderLabel(provider),
                   }))}
@@ -990,9 +978,11 @@ export function RoleplayAgentsSection({
                     ? localizeUi("ui.chat.chatsettingsdrawer.roleplayDjQueuesSeveralFittingTracksWhenItChanges")
                     : musicPlayerSource === "youtube"
                       ? localizeUi("ui.chat.chatsettingsdrawer.youtubeModeUsesTheMusicDjAgentSYoutube")
-                      : effectiveCustomMusicSource === "folder"
-                        ? localizeUi("ui.chat.chatsettingsdrawer.customModePicksFromTheSelectedDeviceFolderAnd")
-                        : localizeUi("ui.chat.chatsettingsdrawer.customModePicksFromLocalGameAssetsMusicAnd")}
+                      : musicPlayerSource.startsWith("package:")
+                        ? localizeUi("ui.chat.chatsettingsdrawer.packageMusicModePlaysFromTheActivePackage")
+                        : effectiveCustomMusicSource === "folder"
+                          ? localizeUi("ui.chat.chatsettingsdrawer.customModePicksFromTheSelectedDeviceFolderAnd")
+                          : localizeUi("ui.chat.chatsettingsdrawer.customModePicksFromLocalGameAssetsMusicAnd")}
                 </p>
               </AgentSettingsCard>
             )}

@@ -1,10 +1,8 @@
-// ──────────────────────────────────────────────
 // Game: Audio Manager
 //
 // Handles music playback with crossfade, SFX,
 // and ambient sound layers. Uses Web Audio API
 // for smooth transitions.
-// ──────────────────────────────────────────────
 
 import { worldFamilySound } from "@marinara-engine/shared";
 import { gameAssetFileUrl } from "./game-asset-urls";
@@ -102,7 +100,7 @@ class GameAudioManager {
   private experienceMusic: { tag: string; url: string } | null = null;
   private asideMusic: { tag: string; manifest?: AssetMap | null } | null = null;
   private currentAmbientTag: string | null = null;
-  /** The open game's art family (worldgen W6f), so its sounds are its setting's. */
+  /** The open game's art family, so its sounds are its setting's. */
   private artFamily: string | undefined;
   private fadeInterval: ReturnType<typeof setInterval> | null = null;
   /** Tracks tags whose play() was rejected by autoplay policy. */

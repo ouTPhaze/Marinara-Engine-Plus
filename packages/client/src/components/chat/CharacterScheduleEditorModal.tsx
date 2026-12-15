@@ -11,16 +11,19 @@ import {
   applyScheduleLinkEdits,
   getScheduleLinksToPlanAround,
   hashScheduleDays,
+  LOCAL_SIDECAR_CONNECTION_ID,
   planScheduleLinkWrites,
   resolveScheduleLinks,
   scheduleLinksSeenFrom,
 } from "@marinara-engine/shared";
 import { Modal } from "../ui/Modal";
+import { Avatar } from "../ui/Avatar";
 import { SHEET_BUTTON_PRIMARY, SHEET_BUTTON_QUIET } from "../ui/neutral-surface-styles";
 import { api, ApiError } from "../../lib/api-client";
 import type { AvatarCrop } from "@marinara-engine/shared";
-import { cn, getAvatarCropStyle } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import { useUIStore } from "../../stores/ui.store";
 import { ConversationTimeZoneSelect } from "./ConversationTimeZoneSelect";
 import { useTranslation as useUiTranslation } from "react-i18next";
@@ -31,23 +34,19 @@ import {
   parseCharacterScheduleImport,
 } from "../../lib/character-schedule-transfer";
 import { downloadJsonFile, sanitizeExportFilenamePart } from "../../lib/download-json";
-import { useConnections } from "../../hooks/use-connections";
 import { useChat } from "../../hooks/use-chats";
 import { useCharacter, useCharacters, usePersonaCardRows, useUpdateCharacter } from "../../hooks/use-characters";
 import { readScheduleLinkRoster, rosterScheduleLinkCards } from "../../lib/character-schedule-links";
+import { parseClock } from "../../lib/conversation-presence-status";
 import { getChatCharacterIds } from "../../lib/chat-macros";
 import { showConfirmDialog } from "../../lib/app-dialogs";
-import { useScheduleRun } from "../../hooks/use-schedule-run";
+import { useScheduleModelDefault, useScheduleRun } from "../../hooks/use-schedule-run";
 import { ScheduleRunStatus } from "./ScheduleRunStatus";
 import { ScheduleSharedTimeSection } from "./ScheduleSharedTimeSection";
 import { useDismiss } from "../../hooks/use-dismiss";
 import { ConnectionSelect } from "../connections/ConnectionSelect";
-import {
-  filterLanguageGenerationConnections,
-  isConnectionFlagTrue,
-  type ConnectionProviderLike,
-} from "../../lib/connection-filters";
 import { Select } from "../ui/Select";
+import { Slider } from "../ui/Slider";
 import { Spinner } from "../ui/Spinner";
 
 type CharacterScheduleEditorModalProps = {
@@ -230,18 +229,6 @@ function parseOptionalCap(value: string): number | null {
   return Number.isInteger(parsed) && parsed >= 1 ? parsed : null;
 }
 
-function parseClock(value: string | undefined): number | null {
-  if (!value) return null;
-  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
-  if (!match) return null;
-  const hours = Number(match[1]);
-  const minutes = Number(match[2]);
-  if (!Number.isInteger(hours) || !Number.isInteger(minutes)) return null;
-  if (hours < 0 || hours > 24 || minutes < 0 || minutes > 59) return null;
-  if (hours === 24 && minutes !== 0) return null;
-  return hours * 60 + minutes;
-}
-
 function parseTimeRange(value: string): { start: number; end: number } | null {
   const [startRaw, endRaw] = value.split("-");
   const start = parseClock(startRaw);
@@ -389,7 +376,6 @@ export function CharacterScheduleEditorModal({
   onSave,
 }: CharacterScheduleEditorModalProps) {
   const { t: localizeUi } = useUiTranslation();
-  const { data: connections, isLoading: connectionsLoading } = useConnections();
   const { data: chat, isLoading: chatLoading } = useChat(chatId ?? null);
   const chatCharacterIdsRaw = chat?.characterIds;
   const linkPinnedIds = useMemo(
@@ -441,7 +427,12 @@ export function CharacterScheduleEditorModal({
   const updateCharacter = useUpdateCharacter();
   const conversationTimeZone = useUIStore((state) => state.conversationTimeZone);
   // Redrafts the characters that plan around this one: after a Save that changed the week, and from Shared time.
-  const scheduleRun = useScheduleRun({ roster: linkRoster, chatId, timeZone: conversationTimeZone });
+  const scheduleRun = useScheduleRun({
+    roster: linkRoster,
+    chatId,
+    timeZone: conversationTimeZone,
+    connectionId: generationConnectionId,
+  });
   /** Characters offered a redraft after Save; this character stays out of the run and so stays fixed. */
   const [cascadeIds, setCascadeIds] = useState<string[] | null>(null);
   const cascadeRunning = !!cascadeIds && scheduleRun.running;
@@ -490,22 +481,17 @@ export function CharacterScheduleEditorModal({
     linksDraftRef.current = linksDraft;
     commitLinkWritesRef.current = commitLinkWrites;
   });
-  const availableConnections = filterLanguageGenerationConnections(
-    (connections ?? []) as Array<
-      ConnectionProviderLike & { id: string; name: string; profileImportReviewRequired?: string }
-    >,
-  ).filter((connection) => !isConnectionFlagTrue(connection.profileImportReviewRequired));
-  const inheritedConnectionId =
-    chat?.connectionId ??
-    availableConnections.find((connection) => isConnectionFlagTrue(connection.isDefault))?.id ??
-    "";
-  const connectionId = generationConnectionId ?? inheritedConnectionId;
+  const scheduleDefault = useScheduleModelDefault(chat?.connectionId);
+  const { availableConnections, hasRandomPool, loading: connectionsLoading } = scheduleDefault;
+  // No pick follows the Schedules job; the request then carries no connection and the server decides.
+  const connectionId = generationConnectionId ?? scheduleDefault.id;
   const selectedConnection = availableConnections.find((connection) => connection.id === connectionId);
-  const hasRandomPool = availableConnections.some((connection) => isConnectionFlagTrue(connection.useForRandom));
   const generationUnavailable =
     connectionsLoading ||
     (!!chatId && chatLoading) ||
-    (!selectedConnection && !(connectionId === "random" && hasRandomPool));
+    (!selectedConnection &&
+      !(connectionId === "random" && hasRandomPool) &&
+      connectionId !== LOCAL_SIDECAR_CONNECTION_ID);
   const generationBusy = isGeneratingSummary || isGeneratingWeek || !!generatingDay;
   const closeEditor = () => {
     generationAbortRef.current?.abort();
@@ -709,7 +695,7 @@ export function CharacterScheduleEditorModal({
           characterId,
           schedule: currentSchedule,
           guidance: generationGuidance,
-          connectionId,
+          connectionId: generationConnectionId ?? undefined,
           debugMode: useUIStore.getState().debugMode,
         },
         { signal: controller.signal },
@@ -733,11 +719,7 @@ export function CharacterScheduleEditorModal({
         links = await commitLinkWritesRef.current();
       } catch (linkError) {
         // The summary stays in the draft; Save schedule retries the link writes with it.
-        toast.error(
-          linkError instanceof Error
-            ? linkError.message
-            : localizeUi("ui.chat.characterscheduleeditormodal.failedToSaveSchedule"),
-        );
+        toastError(linkError, localizeUi("ui.chat.characterscheduleeditormodal.failedToSaveSchedule"));
         return;
       }
       await onSave(characterId, draftToSchedule(nextDraft, schedule), links);
@@ -773,7 +755,7 @@ export function CharacterScheduleEditorModal({
       const payload = {
         chatId,
         characterId,
-        connectionId,
+        connectionId: generationConnectionId ?? undefined,
         guidance: generationGuidance,
         draftMode: weekDraftMode,
         timeZone: useUIStore.getState().conversationTimeZone,
@@ -869,7 +851,7 @@ export function CharacterScheduleEditorModal({
           guidance: generationGuidance,
           dayGuidance: specificGuidance,
           timeZone: useUIStore.getState().conversationTimeZone,
-          connectionId,
+          connectionId: generationConnectionId ?? undefined,
           debugMode: useUIStore.getState().debugMode,
           links: effectiveLinks,
         },
@@ -983,11 +965,7 @@ export function CharacterScheduleEditorModal({
         } else closeEditor();
       })
       .catch((error: unknown) =>
-        toast.error(
-          error instanceof Error
-            ? error.message
-            : localizeUi("ui.chat.characterscheduleeditormodal.failedToSaveSchedule"),
-        ),
+        toastError(error, localizeUi("ui.chat.characterscheduleeditormodal.failedToSaveSchedule")),
       )
       .finally(() => {
         savingRef.current = false;
@@ -1139,21 +1117,13 @@ export function CharacterScheduleEditorModal({
 
         <div className="rounded-xl bg-[var(--secondary)] p-4 ring-1 ring-[var(--border)]">
           <div className="flex min-w-0 gap-3 sm:gap-4">
-            <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl bg-[var(--background)] ring-1 ring-[var(--border)] sm:h-20 sm:w-20">
-              {characterAvatarUrl ? (
-                <img
-                  src={characterAvatarUrl}
-                  alt=""
-                  className="h-full w-full object-cover"
-                  style={getAvatarCropStyle(characterAvatarCrop)}
-                  draggable={false}
-                />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center text-2xl font-semibold text-[var(--muted-foreground)]">
-                  {characterName.trim().charAt(0).toUpperCase() || "?"}
-                </div>
-              )}
-            </div>
+            <Avatar
+              src={characterAvatarUrl}
+              crop={characterAvatarCrop}
+              className="h-16 w-16 rounded-xl bg-[var(--background)] ring-1 ring-[var(--border)] sm:h-20 sm:w-20"
+              fallbackClassName="text-2xl font-semibold text-[var(--muted-foreground)]"
+              fallback={characterName.trim().charAt(0).toUpperCase() || "?"}
+            />
             <div className="min-w-0 flex-1 space-y-3">
               <div className="min-w-0">
                 <div className="text-[0.625rem] max-sm:text-[13px] uppercase tracking-[0.18em] text-[var(--muted-foreground)]">
@@ -1201,11 +1171,11 @@ export function CharacterScheduleEditorModal({
             </span>
             <ConnectionSelect
               job={localizeUi("connections.picker.job.schedule")}
-              required
               disabled={generationBusy || connectionsLoading}
-              value={selectedConnection || (connectionId === "random" && hasRandomPool) ? connectionId : null}
+              value={generationConnectionId}
               onChange={setGenerationConnectionId}
-              defaultLabel={localizeUi("ui.chat.characterscheduleeditormodal.chooseConnection")}
+              defaultLabel={scheduleDefault.label}
+              defaultRowId={scheduleDefault.id || undefined}
               extraOptions={
                 hasRandomPool
                   ? [{ value: "random", label: localizeUi("ui.chat.characterscheduleeditormodal.randomConnection") }]
@@ -1308,16 +1278,13 @@ export function CharacterScheduleEditorModal({
                 {localizeUi("ui.chat.characterscheduleeditormodal.chatTalkativeness")}
               </span>
               <div className="space-y-2">
-                <input
-                  type="range"
+                <Slider
                   min={0}
                   max={CHECK_IN_STYLES.length - 1}
                   step={1}
                   value={getNearestCheckInStyleIndex(draft.talkativeness)}
-                  onChange={(event) =>
-                    updateTalkativeness(String(CHECK_IN_STYLES[Number(event.target.value)]?.value ?? 50))
-                  }
-                  className="w-full accent-[var(--primary)]"
+                  onChange={(index) => updateTalkativeness(String(CHECK_IN_STYLES[index]?.value ?? 50))}
+                  className="w-full"
                   aria-label={localizeUi("ui.chat.characterscheduleeditormodal.chatTalkativeness")}
                 />
                 <div className="grid grid-cols-5 gap-1 text-center text-[0.5625rem] max-sm:text-[13px] leading-tight text-[var(--muted-foreground)]">

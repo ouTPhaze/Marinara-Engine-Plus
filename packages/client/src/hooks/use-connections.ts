@@ -1,8 +1,5 @@
 import { useTranslation } from "react-i18next";
 import { showConfirmDialog } from "../lib/app-dialogs";
-// ──────────────────────────────────────────────
-// React Query: Connection hooks
-// ──────────────────────────────────────────────
 import {
   DEFAULT_EMBEDDING_CONNECTION_SETTINGS_KEY,
   OUTSIDE_READS_SETTINGS_KEY,
@@ -17,9 +14,18 @@ import {
   type PlanUsage,
 } from "@marinara-engine/shared";
 import type { RemoteConnectionModel } from "../lib/connection-model-selection";
-import { notifyManager, queryOptions, useQueries, useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import {
+  notifyManager,
+  queryOptions,
+  useQueries,
+  useQuery,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { ApiError, api, isRequestTimeoutError, requestTimeoutSignal } from "../lib/api-client";
+import { knowledgePageStatusKey } from "./use-knowledge-sources";
 import { useUIStore } from "../stores/ui.store";
 import type { LocalServer } from "../lib/local-servers";
 import { translate } from "../localization/i18n";
@@ -45,6 +51,14 @@ export const connectionKeys = {
 
 const DEFAULT_EMBEDDING_PATH = `/app-settings/${DEFAULT_EMBEDDING_CONNECTION_SETTINGS_KEY}`;
 
+/** The Embeddings model may have changed: its default, and the file page readiness that depends on it. */
+export function invalidateEmbeddingDefault(qc: QueryClient) {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: connectionKeys.defaultEmbedding() }),
+    qc.invalidateQueries({ queryKey: knowledgePageStatusKey }),
+  ]);
+}
+
 /** Connection defaults > Embeddings: a connection id, the local sidecar id, or null. */
 export function useDefaultEmbeddingConnection() {
   return useQuery({
@@ -59,7 +73,7 @@ export function useSetDefaultEmbeddingConnection() {
   return useMutation({
     mutationFn: (connectionId: string | null) =>
       api.put<{ connectionId: string | null }>(DEFAULT_EMBEDDING_PATH, { connectionId }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: connectionKeys.defaultEmbedding() }),
+    onSuccess: () => invalidateEmbeddingDefault(qc),
   });
 }
 
@@ -234,6 +248,8 @@ export function useUpdateConnection() {
         qc.invalidateQueries({ queryKey: connectionKeys.detail(variables.id) }),
         qc.invalidateQueries({ queryKey: connectionKeys.models(variables.id) }),
         qc.invalidateQueries({ queryKey: connectionAccountKeys.all }),
+        // A new embedding model on the Embeddings connection changes which file pages are ready.
+        qc.invalidateQueries({ queryKey: knowledgePageStatusKey }),
       ]),
   });
 }
@@ -305,7 +321,7 @@ export function useDeleteConnection() {
       qc.invalidateQueries({ queryKey: connectionKeys.list() });
       qc.invalidateQueries({ queryKey: connectionAccountKeys.all });
       // Deleting the default embedding connection clears that default on the server.
-      qc.invalidateQueries({ queryKey: connectionKeys.defaultEmbedding() });
+      void invalidateEmbeddingDefault(qc);
       // The delete already cleared the chats' Model, or moved a catalog pick onto another Model of the
       // Connection: refetch rather than clear the cached Model, which would drop that pick.
       qc.invalidateQueries({ queryKey: chatKeys.list() });
@@ -431,18 +447,35 @@ export function useTestConnection(accountId?: string) {
   });
 }
 
+/** Send test message. `signal` is the editor's Cancel: it stops the wait here and the request on the server. */
 export function useTestMessage() {
   return useMutation({
-    mutationFn: (id: string) =>
-      api.post<{ success: boolean; response: string; latencyMs: number; error?: string }>(
-        `/connections/${id}/test-message`,
-        { debugMode: useUIStore.getState().debugMode },
-      ),
-    onError: (error, id) => recordConnectionFailure(id, "Send test message", error),
-    onSuccess: (result, id) =>
+    mutationFn: ({ id, signal }: { id: string; signal?: AbortSignal }) =>
+      api.post<{
+        success: boolean;
+        response: string;
+        latencyMs: number;
+        error?: string;
+        /** "TIMEOUT": no answer within `timeoutMs`. */
+        errorCode?: string;
+        timeoutMs?: number;
+      }>(`/connections/${id}/test-message`, { debugMode: useUIStore.getState().debugMode }, { signal }),
+    onError: (error, { id, signal }) => {
+      if (!signal?.aborted) recordConnectionFailure(id, "Send test message", error);
+    },
+    onSuccess: (result, { id }) =>
       result.success
         ? useUIStore.getState().setLastAppError(null)
-        : recordConnectionFailure(id, "Send test message", result.error ?? "Unknown error"),
+        : recordConnectionFailure(
+            id,
+            "Send test message",
+            // The timeout is said in the app's language, as the editor says it.
+            result.errorCode === "TIMEOUT"
+              ? translate("ui.connections.connectioneditor.testMessageTimedOut", {
+                  seconds: Math.round((result.timeoutMs ?? 0) / 1000),
+                })
+              : (result.error ?? "Unknown error"),
+          ),
   });
 }
 
@@ -748,15 +781,20 @@ export function useModelLists(ids: readonly string[]) {
 /** How many models a provider offers, read once right after it is added. */
 export function useCountConnectionModels() {
   const qc = useQueryClient();
-  return (id: string) =>
-    qc
-      .fetchQuery({
-        queryKey: connectionKeys.models(id),
-        queryFn: () => api.get<ConnectionModelList>(connectionModelsPath(id)),
-        staleTime: MODEL_LIST_TTL,
-      })
-      .then((list) => list.models.length)
-      .catch(() => null);
+  // One function for the client's life: the model pickers read every catalog in an effect that depends on it, and a
+  // new function each render re-ran that effect (and its fetches) on every render while a picker was open.
+  return useCallback(
+    (id: string) =>
+      qc
+        .fetchQuery({
+          queryKey: connectionKeys.models(id),
+          queryFn: () => api.get<ConnectionModelList>(connectionModelsPath(id)),
+          staleTime: MODEL_LIST_TTL,
+        })
+        .then((list) => list.models.length)
+        .catch(() => null),
+    [qc],
+  );
 }
 
 /** Fetch the provider's list again and replace the saved one. */

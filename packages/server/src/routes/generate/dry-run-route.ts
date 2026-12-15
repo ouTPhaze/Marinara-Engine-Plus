@@ -1,5 +1,6 @@
 import { withLorebookImageCompatibility } from "../../services/llm/lorebook-image-provider.js";
 import {
+  characterDepthPeekBlocks,
   labelInjectedParts,
   worldInfoPeekBlocks,
   type PeekInjectedBlock,
@@ -41,6 +42,7 @@ import {
   type DecisionDebugReport,
   type AdvancedMemoryDecisionDiagnostics,
   type CharacterTrackerField,
+  type ChatMode,
 } from "@marinara-engine/shared";
 import {
   appendRoleplayMessageNotes,
@@ -53,7 +55,6 @@ import {
   roleplayHiddenWhisperMessageIds,
   latestRoleplayUserInput,
 } from "../../services/generation/roleplay-commands.js";
-import { randomUUID } from "node:crypto";
 import { createChatsStorage } from "../../services/storage/chats.storage.js";
 import {
   createAdvancedMemoryService,
@@ -174,6 +175,8 @@ import {
 import { applyAllSegmentEdits } from "../../services/game/segment-edits.js";
 import { applyRegexScriptsToPromptMessages } from "../../services/regex/regex-application.js";
 import { sendSseEvent, startSseReply } from "./sse.js";
+import { injectConnectedConversationPromptBlocks } from "./connected-conversation-injections.js";
+import { characterNameLookup } from "../../services/conversation/roleplay-dm-thread.js";
 import {
   keepsHistoryCacheBoundary,
   postProcessMessages,
@@ -684,7 +687,11 @@ export async function registerDryRunRoute(app: FastifyInstance) {
     const baseUrl = resolveBaseUrl(conn);
     if (!baseUrl) return reply.status(400).send({ error: "No base URL configured for this connection" });
 
-    const chatMeta = parseExtra(chat.metadata) as Record<string, unknown>;
+    // Summary entries live in their own table (#10629).
+    const chatMeta: Record<string, unknown> = {
+      ...(parseExtra(chat.metadata) as Record<string, unknown>),
+      summaryEntries: await chats.getSummaryEntries(chat.id, chat.metadata),
+    };
     const modelAccessPolicy = resolveModelAccessPolicy({
       provider: conn.provider,
       model: conn.model,
@@ -1236,7 +1243,6 @@ export async function registerDryRunRoute(app: FastifyInstance) {
     const promptReasoning = resolveReasoningMacroValue({
       connection: conn,
       chatMode,
-      isSceneChat: false,
       chatParameters: chatMeta.chatParameters,
       baseReasoningEffort:
         !effectivePresetId || !effectivePreset || isStockMarinaraUniversalPreset(effectivePreset)
@@ -2302,6 +2308,23 @@ export async function registerDryRunRoute(app: FastifyInstance) {
       injectedBlocks.push({ label: "authorsNote", depth: authorNotesDepth, content: authorNotes });
     }
 
+    // The linked chat's influences and notes, as the next reply would get them. Peek uses up none (#10825).
+    await injectConnectedConversationPromptBlocks({
+      chatMode: chatMode as ChatMode,
+      connectedChatId: chat.connectedChatId,
+      isSceneChat: chatMeta.sceneStatus === "active",
+      chatId,
+      chats,
+      finalMessages: finalMessages as any,
+      influenceMode: impersonate ? "none" : regenerateMessageId ? "replay" : "preview",
+      readOnly: true,
+      replayExtra: regenerateMessageId
+        ? parseExtra(allChatMessages.find((message) => message.id === regenerateMessageId)?.extra)
+        : null,
+      personaName,
+      characterName: characterNameLookup(chars),
+    });
+
     // Optional injection: tracker context (read-only snapshot)
     const resolvedInjectTrackersForRun = usePromptParts ? false : resolvedInjectTrackers;
     if (resolvedInjectTrackersForRun) {
@@ -2397,7 +2420,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
       }
     }
 
-    // ── Impersonate: same instruction block as POST /api/generate (no DB writes) ──
+    // Impersonate: same instruction block as POST /api/generate (no DB writes)
     if (impersonate) {
       const impersonateInstruction = buildImpersonateInstruction({
         customPrompt: body.impersonatePromptTemplate ?? chatMeta.impersonatePrompt,
@@ -2502,7 +2525,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
       );
     }
 
-    // ── Parameter normalization (mirror /api/generate) ──
+    // Parameter normalization (mirror /api/generate)
     const modelLower = (conn.model ?? "").toLowerCase();
     const providerLower = (conn.provider ?? "").toLowerCase();
     if (keepsCodexDefaultEffort(providerLower, connectionParams, chatParams)) reasoningEffort = null;
@@ -2529,7 +2552,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
             : "none"
           : (resolvedEffort ?? undefined);
 
-    // ── Claude 4.5+ sampling parameter restrictions ──
+    // Claude 4.5+ sampling parameter restrictions
     const modelLc = (conn.model ?? "").toLowerCase();
 
     // Claude adaptive-only models: ALL sampling params removed except max_tokens (provider returns 400 otherwise).
@@ -2597,7 +2620,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
       () => resolveVisionCaptioningRuntime(imageCaptioningArgs),
     );
 
-    // ── Mirror /api/generate: normalize + fit prompt to context ──
+    // Mirror /api/generate: normalize + fit prompt to context
 
     // Collapse 3+ consecutive blank lines to save tokens
     for (const m of finalMessages) {
@@ -2754,7 +2777,13 @@ export async function registerDryRunRoute(app: FastifyInstance) {
       return reply.send({
         prompt: {
           ...(decisionDebug ? { decisionDebug } : {}),
-          messages: labelInjectedParts(providerMessages, injectedBlocks).map(({ message, parts }) => ({
+          messages: labelInjectedParts(providerMessages, [
+            ...injectedBlocks,
+            ...characterDepthPeekBlocks(
+              promptCardTexts.depthPrompts,
+              deferGroupPromptRegex ? promptTargetCharacterId : null,
+            ),
+          ]).map(({ message, parts }) => ({
             role: message.role,
             content: message.content,
             ...(parts.length > 0 ? { parts } : {}),
@@ -2807,7 +2836,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
     // SSE streaming mode
     if (streaming) {
       const abortController = new AbortController();
-      const runId = randomUUID();
+      const runId = crypto.randomUUID();
       activeDryRuns.set(runId, { abortController, chatId });
 
       const onClose = () => {
@@ -2903,7 +2932,7 @@ export async function registerDryRunRoute(app: FastifyInstance) {
     // - Read it from the `x-dryrun-runid` response header and then call /dryRun/abort.
     const abortController = new AbortController();
     const providedRunId = typeof (body as any).runId === "string" ? ((body as any).runId as string).trim() : "";
-    const runId = providedRunId || randomUUID();
+    const runId = providedRunId || crypto.randomUUID();
     activeDryRuns.set(runId, { abortController, chatId });
 
     const onClose = () => {

@@ -1,9 +1,7 @@
-// ──────────────────────────────────────────────
 // ConnectionDefaults — the jobs' Models. The Jobs card at the top of the Connections panel shows Main, one
 // sentence on what the other jobs follow, and their problems; the Jobs page lists every job: the ones with a
 // Model of their own as rows (with "If it fails"), the ones that follow Main or Agents or are off as chips. A row
 // or chip opens the job's one picker; a job with settings of its own keeps them behind a gear.
-// ──────────────────────────────────────────────
 import {
   Suspense,
   useCallback,
@@ -18,6 +16,7 @@ import {
 import { ChevronRight, Shuffle, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import {
   BUILTIN_EMBEDDING_CONNECTION_ID,
   LOCAL_SIDECAR_CONNECTION_ID,
@@ -96,6 +95,7 @@ function JobIcon({ job }: { job: JobKey }) {
 const FEATURE_EXTRA_OPTIONS: Partial<Record<JobKey, Array<{ value: string; key: string; icon: LucideIcon }>>> = {
   quick: [{ value: MARI_QUICK_CONNECTION, key: "connections.defaults.featureOption.sameAsMari", icon: JOB.mari.icon }],
   impersonate: [{ value: "random", key: "connections.defaults.featureOption.random", icon: Shuffle }],
+  schedules: [{ value: "random", key: "connections.defaults.featureOption.random", icon: Shuffle }],
 };
 const FOCUS =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--marinara-chat-chrome-focus-ring)]";
@@ -731,7 +731,7 @@ function AgentsSettings() {
       if (rejected) throw rejected.reason;
       toast.success(t("connections.defaults.resetAgentsDone", { count: toReset.length }));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : t("connections.defaults.resetAgentsFailed"));
+      toastError(error, t("connections.defaults.resetAgentsFailed"));
     } finally {
       setResetting(false);
     }
@@ -804,7 +804,7 @@ export function DictationSettings() {
         checked={speechToTextEnabled}
         onChange={setSpeechToTextEnabled}
       />
-      {/* ponytail: the speech-to-text server keeps its own address and key here; an account for it comes in S4. */}
+      {/* ponytail: the speech-to-text server keeps its own address and key here; an account for it comes later. */}
       {callsInstalled && <SpeechToTextCard inDictation />}
       {/* The same Local Whisper card as the This device page, so Dictation can download its model here. */}
       {callsInstalled && import.meta.env.VITE_MARINARA_LITE !== "true" && <LocalWhisper />}

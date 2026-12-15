@@ -1,7 +1,3 @@
-// ──────────────────────────────────────────────
-// Prompt System Types
-// ──────────────────────────────────────────────
-
 import type { ThinkingTagPair } from "../utils/thinking-tags.js";
 import type { ScopedRegexMode } from "./regex.js";
 
@@ -54,7 +50,8 @@ export type RestoredStockPreset = PromptPreset & { choiceRemaps: PresetChoiceRem
 export interface PeekPromptPart {
   start: number;
   end: number;
-  label: "authorsNote" | "worldInfo";
+  /** "characterDepth": a character card's depth prompt (Character's Note), which can sit beside World Info @depth. */
+  label: "authorsNote" | "worldInfo" | "characterDepth";
   depth: number;
 }
 
@@ -204,14 +201,13 @@ export interface PromptSection {
   /** Configuration for marker sections (null for regular sections) */
   markerConfig: MarkerConfig | null;
 
-  // ── Injection ──
   injectionPosition: InjectionPosition;
   /** Depth from the bottom of chat (0 = after last message) */
   injectionDepth: number;
   /** Priority when multiple sections share the same depth */
   injectionOrder: number;
 
-  // ── Overrides ──
+  // Overrides
   /** If true, character cards cannot override this section */
   forbidOverrides: boolean;
   /** If true, this prompt block is sent without the preset's XML/Markdown wrapper (its group may still wrap it). Ignored for markers. */

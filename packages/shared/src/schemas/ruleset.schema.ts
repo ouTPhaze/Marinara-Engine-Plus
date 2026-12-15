@@ -90,7 +90,7 @@ export const rulesetRefSchema = z
 
 export type RulesetRef = z.infer<typeof rulesetRefSchema>;
 
-// ── Text that reaches the GM prompt ──
+// Text that reaches the GM prompt
 
 /** Every label and guidance string can end up inside the GM prompt, so they all follow the
  *  gm-verbs description hygiene: one line, no control characters, no square brackets (the shape of
@@ -120,7 +120,7 @@ const SHEET_ID_PATTERN = /^[a-z][a-z0-9_]*$/;
 const sheetId = z.string().max(40).regex(SHEET_ID_PATTERN, SHEET_ID_MESSAGE);
 const label = promptSafeText(80);
 
-// ── Value references: the closed vocabulary a derived value, pool maximum or bonus can read ──
+// Value references: the closed vocabulary a derived value, pool maximum or bonus can read
 
 const VALUE_REF_KEYS = [
   "const",
@@ -321,7 +321,7 @@ export function rulesetHideWhenValues(hide: RulesetHideWhen): Array<string | num
   return one === undefined ? [] : [one];
 }
 
-// ── Resolution kinds ──
+// Resolution kinds
 
 /** How an ability SCORE becomes a modifier. `identity` is for systems whose score is the modifier. */
 const abilityModifierSchema = z.discriminatedUnion("op", [
@@ -1011,7 +1011,7 @@ export const RULESET_RESOLUTION_KINDS = Object.freeze([
   "symbol-pool",
 ] as const);
 
-// ── Sheet primitives ──
+// Sheet primitives
 
 const fieldBase = { id: sheetId, label, section: sheetId.optional(), hideWhen: hideWhenSchema.optional() };
 const numberFieldShape = {
@@ -1647,7 +1647,7 @@ const sheetMigrationSchema = z
   })
   .strict();
 
-// ── The guided builder (Capability API 1.86) ──
+// The guided builder (Capability API 1.86)
 
 /** How many steps one guided builder may have. */
 export const RULESET_BUILDER_STEPS_MAX = 32;
@@ -2213,7 +2213,7 @@ const builderStepSchema = z.discriminatedUnion("kind", [
       /** How many of the player's own rows the step wants, read off the sheet (Capability API 1.799):
        *  one hit point roll per level after 1st. The builder starts the step with that many rows, never
        *  above its max and never removing one, and the step waits on that many whole rows, as `min` does
-       *  (the larger of the two when both are given). 5e ship-readiness re-test 2026-10-24. */
+       *  (the larger of the two when both are given). */
       countFrom: (rulesetValueRefSchema as z.ZodType<RulesetValueRef, unknown>).optional(),
       /** Values a new row starts with, in place of the columns' own defaults. */
       defaults: z.record(sheetId, sheetScalar).optional(),
@@ -2567,7 +2567,7 @@ export const rulesetSheetSchema = z
   })
   .strict();
 
-// ── Rests ──
+// Rests
 
 const restAmountShape = {
   /** Set the value: the maximum, the minimum, or a number. */
@@ -2704,7 +2704,7 @@ const restSchema = z
   })
   .strict();
 
-// ── The GM surface ──
+// The GM surface
 
 const gmSchema = z
   .object({
@@ -2770,7 +2770,7 @@ const combatDiceSchema = z
   .object({ count: z.number().int().min(1).max(10), sides: z.number().int().min(2).max(1000) })
   .strict();
 
-// ── Catalogs: ready-made entries an author ships with the ruleset ──
+// Catalogs: ready-made entries an author ships with the ruleset
 
 /** The reserved key a picked row carries, recording `<catalogId>/<entryId>` so the picker can mark
  *  what a sheet already has. A column id starts with a letter, so this can never be one. */
@@ -5424,6 +5424,14 @@ const catalogAttackRowsSchema: z.ZodType<RulesetAttackRowsDeclaration, unknown> 
     message: '"attackRows" names the attacks it changes: "names", "items" or both',
   });
 
+/** How much of its budget one use spends (Capability API 1.856). */
+const rulesetActionPriceSchema = z.number().int().min(1).max(10);
+const PRICED_RESCUE = 'A rescue that names no "budget" spends none, so it has no "actions" price: name its budget too';
+const PRICED_PERMISSION =
+  'An entry that only lets its holder take standard actions or hide is never taken itself, so it has no "actions" price';
+/** The penalties of the second, third and later attacks of a turn (Capability API 1.856). */
+const rulesetMultipleAttackStepsSchema = z.array(z.number().int().min(-100).max(0)).min(1).max(6);
+
 /** The generic actions the kind implements, named once so a ruleset opts into the ones it has. Up
  *  here rather than beside the combat block because a catalog entry names them too: an ability that
  *  lets its holder buy one of them with another budget says which ones. */
@@ -6247,6 +6255,8 @@ const RIDER_ENTRY_FORBIDS = [
   "free",
   "gives",
   "standard",
+  "actions",
+  "lighter",
 ] as const;
 
 /** Senses named by the ruleset, never by the Engine (Capability API 1.127). */
@@ -8137,6 +8147,12 @@ const catalogMechanicsObject = z
     budget: sheetId.optional(),
     /** Costs no budget at all: a turn may hold as many of these as their own price allows. */
     free: z.literal(true).optional(),
+    /** How much of its budget one use spends (Capability API 1.856): a two-action spell is `2`.
+     *  One when left out. Not with `free`. */
+    actions: rulesetActionPriceSchema.optional(),
+    /** An attack made with this takes the lighter steps of `combat.attackRoll.multipleAttack` in
+     *  place of its ordinary ones (Capability API 1.856): a weapon that is easy to swing twice. */
+    lighter: z.literal(true).optional(),
     /** Budgets this hands its user the moment it is used, for this turn only. Capped where it
      *  lands, so nothing can be saved up for a later turn. */
     gives: z
@@ -8959,6 +8975,40 @@ const catalogMechanicsSchema: z.ZodType<
       message: "Something free spends no budget, so it names none",
     });
   }
+  if (mechanics.free && mechanics.actions !== undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["actions"],
+      message: 'Something free spends no budget, so it has no price: write "actions" or "free", not both',
+    });
+  }
+  // A permission is never taken itself, so nothing would pay its price (1.856).
+  if (
+    mechanics.actions !== undefined &&
+    (mechanics.standard || mechanics.hiding) &&
+    !(
+      mechanics.amount ||
+      mechanics.healsAll ||
+      mechanics.temporary ||
+      mechanics.applies?.length ||
+      mechanics.gives ||
+      mechanics.concentration ||
+      // Taken at its moment rather than from the menu, and paid for then.
+      mechanics.reaction ||
+      mechanics.rescue ||
+      mechanics.lowersRoll
+    )
+  ) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["actions"], message: PRICED_PERMISSION });
+  }
+  // A rescue is spent by itself, off the menu, so its price needs a budget to come out of (1.856).
+  if (mechanics.actions !== undefined && mechanics.rescue && mechanics.rescue.budget === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["actions"],
+      message: PRICED_RESCUE,
+    });
+  }
   // Naming one twice would offer it twice. (Naming the MAIN budget is refused where the ruleset's
   // own economy is in reach, which is not here.)
   if (mechanics.standard && mechanics.standard.actions.length !== new Set(mechanics.standard.actions).size) {
@@ -9045,7 +9095,7 @@ const catalogEntryRowSchema = z
   })
   .strict();
 
-// ── Creatures: the opponents a bestiary catalog ships ──
+// Creatures: the opponents a bestiary catalog ships
 //
 // A creature is written in exactly the numbers a fight reads, and every name in it is the ruleset's
 // own: the pool it is measured in, the saves it rolls, the conditions it shrugs off, the damage
@@ -9508,6 +9558,11 @@ const creatureActionFullSchema = z
     self: z.literal(true).optional(),
     /** Costs no budget (Capability API 1.606), as a catalog entry's `free` does. */
     free: z.literal(true).optional(),
+    /** How much of its budget one use spends (Capability API 1.856), as a catalog entry's `actions`
+     *  does. Not with `free`, `signature` or `lair`: those are bought with points or with nothing. */
+    actions: rulesetActionPriceSchema.optional(),
+    /** The lighter steps of `combat.attackRoll.multipleAttack` apply to its attack (Capability API 1.856). */
+    lighter: z.literal(true).optional(),
     /** Offered only on its own turn before it has made an attack in it (Capability API 1.606), as a
      *  catalog entry's `beforeAttack` is. The Engine-run creature takes a free one of these with
      *  `self` as it is about to make a melee weapon attack: a berserker's Reckless. */
@@ -10175,6 +10230,23 @@ const creatureActionFullSchema = z
         path: ["signature"],
         message: "A reaction is taken at its moment, so it is not bought between turns as well",
       });
+    }
+    // A price (1.856) is of a budget: a free action spends none, a signature action is bought with points
+    // and a lair action is lent its budget.
+    if (action.actions !== undefined && (action.free || action.signature || action.lair)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["actions"],
+        message: `An action that is ${action.free ? "free" : action.signature ? "bought with points" : "a lair action"} spends no budget, so it has no "actions" price: write the price or ${action.free ? '"free"' : action.signature ? '"signature"' : '"lair"'}, not both`,
+      });
+    }
+    // A permission is never taken itself, so nothing would pay its price (1.856).
+    if (
+      action.actions !== undefined &&
+      action.standard &&
+      !(action.damage || action.heal || action.applies?.length || action.sequence || action.reaction)
+    ) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["actions"], message: PRICED_PERMISSION });
     }
     // A lair action is the lair's, on its own count (1.315): not a reaction, not bought with points.
     if (action.lair && (action.reaction || action.signature)) {
@@ -10928,7 +11000,7 @@ const rulesetCreatureBaseSchema = z
 export type RulesetCreatureDeclaration = z.infer<typeof rulesetCreatureBaseSchema>;
 export const rulesetCreatureSchema: z.ZodType<RulesetCreatureDeclaration, unknown> = rulesetCreatureBaseSchema;
 
-// ── Items: the vocabulary every item of the ruleset is written in ──
+// Items: the vocabulary every item of the ruleset is written in
 
 /** A category, rarity or tag: a name the ruleset's items use, and what it is shown as. */
 const itemWordSchema = z.object({ id: sheetId, label }).strict();
@@ -11765,6 +11837,8 @@ export const rulesetItemAttackSchema = z
       .strict()
       .optional(),
     strikes: rulesetValueRefSchema.optional(),
+    /** Its attacks take the lighter steps of `combat.attackRoll.multipleAttack` (Capability API 1.856). */
+    lighter: z.literal(true).optional(),
     /** What it shoots: `perAttack` of a carried item with this tag goes with each attack (one when it
      *  says nothing), and after a fight the party wins, `recover` of what was shot comes back, a share
      *  rounded down. */
@@ -12166,6 +12240,9 @@ export const rulesetItemUseSchema = catalogMechanicsObject
       issue("halfOnMiss", '"halfOnMiss" is on a use that rolls to hit ("attackRoll") and deals an "amount"');
     }
     if (use.free && use.budget !== undefined) issue("free", "Something free spends no budget, so it names none");
+    if (use.free && use.actions !== undefined)
+      issue("actions", 'Something free spends no budget, so it has no price: write "actions" or "free", not both');
+    if (use.actions !== undefined && use.rescue && use.rescue.budget === undefined) issue("actions", PRICED_RESCUE);
     // Taken as a reaction (Capability API 1.322): Liesl's Coffin, the Straw Proxy. It says what it answers.
     if (use.reaction === true) issue("reaction", "An item's use taken as a reaction says the moment it answers");
     if (use.consumes && use.charges !== undefined) {
@@ -12936,7 +13013,7 @@ const catalogSchema = z
     }
   });
 
-// ── Battles: what a fight may read from the sheet ──
+// Battles: what a fight may read from the sheet
 
 /** One live pool, named. Its own object so the block reads the same wherever a pool is wanted. */
 const battlePoolSchema = z.object({ pool: sheetId }).strict();
@@ -13008,7 +13085,7 @@ const battleSchema = z
   })
   .strict();
 
-// ── Combat: the fight the ruleset's own numbers resolve ──
+// Combat: the fight the ruleset's own numbers resolve
 //
 // Where `battle` lends the Engine's own combat model a few of the sheet's numbers, this block says
 // how a fight is RESOLVED: what is rolled, against what, what a hit costs and what a turn may hold.
@@ -13154,6 +13231,9 @@ const combatAbilitySourceSchema = battleSkillsSchema.extend({
   toHit: rulesetValueRefSchema.optional(),
   /** The difficulty an entry's save is rolled against. */
   saveDifficulty: rulesetValueRefSchema.optional(),
+  /** A number column of this list holding what one use of the row spends of its budget (Capability
+   *  API 1.856). A row's own `mechanics.actions` comes first; a blank or 0 column reads as 1. */
+  actions: z.object({ column: sheetId }).strict().optional(),
   /** A row's column selects its own spellcasting references (1.108); other rows keep the source's. */
   byColumn: (
     z
@@ -13940,7 +14020,7 @@ const combatSightSchema: z.ZodType<RulesetCombatSight, unknown> = z
   })
   .strict();
 
-/** What a condition leaves behind when it ends (combat C6d). */
+/** What a condition leaves behind when it ends. */
 export interface RulesetConditionOnEnd {
   applies?: RulesetCatalogApplies[];
   tracks?: Array<{ track: string; by: number }>;
@@ -15267,7 +15347,7 @@ const combatConditionSchema = z
      *  (Capability API 1.650): Cat's Grace. */
     fallsSafely: fallsSafelySchema.optional(),
     /**
-     * The action economy while it holds (Capability API 1.76, combat C6d), as Haste and Slow change it:
+     * The action economy while it holds (Capability API 1.76), as Haste and Slow change it:
      * - `budgets`: how many of a turn budget its holder gets, more or fewer, never below none;
      * - `grants`: what a budget (often one declared with a count of 0, which only this fills) may be
      *   spent on: the standard actions it names, an attack of one strike (`attacks`), an item's use
@@ -15789,6 +15869,8 @@ const combatContestBaseSchema = z
     id: sheetId,
     label,
     budget: sheetId,
+    /** How much of its budget one use spends (Capability API 1.856). One when left out. */
+    actions: rulesetActionPriceSchema.optional(),
     /** It may take the place of one strike when an action buys several, the way an attack does. */
     strike: z.literal(true).optional(),
     /** How far it reaches, in the ruleset's own distance unit. One cell when left out. */
@@ -16473,6 +16555,20 @@ const combatObjectSchema = z
          *  `onSuccess: "basic"` reads them too. Needs a single die with no natural results
          *  (`naturals` none and none) and no `criticalFrom`. Without it, attacks work as before. */
         outcomes: z.literal("resolution").optional(),
+        /** A penalty on each attack after the first of a turn (Capability API 1.856): the second takes
+         *  `steps[0]`, the third `steps[1]`, and the last step repeats. `lighter` has the steps of an
+         *  attack marked `lighter`, read from a boolean column of an attacks list (or every one marked
+         *  so in a catalog entry or a bestiary action, when it names no column). Summed dice only. */
+        multipleAttack: z
+          .object({
+            steps: rulesetMultipleAttackStepsSchema,
+            lighter: z
+              .object({ column: sheetId.optional(), steps: rulesetMultipleAttackStepsSchema })
+              .strict()
+              .optional(),
+          })
+          .strict()
+          .optional(),
       })
       .strict()
       .describe("Required when kind is attack-vs-defense, and refused when it is dice-pool.")
@@ -16606,7 +16702,7 @@ const combatObjectSchema = z
       .strict()
       .optional(),
     /**
-     * What this system makes of a board's height (Capability API 1.75, combat C6b). Height is always
+     * What this system makes of a board's height (Capability API 1.75). Height is always
      * walked and seen by, whatever this says: climbing a level costs one more cell, nobody walks a step
      * of two levels or more, and ground higher than both ends blocks sight. This says what the system
      * adds: how high one level is in its own distance (`levelHeight`), what striking down from higher
@@ -16654,6 +16750,9 @@ const combatObjectSchema = z
     attacks: z.array(combatAttackSourceSchema).max(8).optional(),
     abilities: z.array(combatAbilitySourceSchema).max(8).optional(),
     standard: z.array(combatStandardActionSchema).max(8).optional(),
+    /** What a standard action spends of its budget when it is more than one (Capability API 1.856):
+     *  `{ "ready": 2 }`. Only actions named in `standard`. */
+    standardCosts: z.partialRecord(combatStandardActionSchema, rulesetActionPriceSchema).optional(),
     /**
      * What a standard action does BEYOND the flag it sets, for the ones where the flag is not the
      * whole rule. Only `dodge` has such a part today: many systems also make the dodger harder to
@@ -16947,7 +17046,7 @@ const combatObjectSchema = z
 type RulesetCombatDeclaration = z.output<typeof combatObjectSchema>;
 const combatSchema: z.ZodType<RulesetCombatDeclaration, unknown> = combatObjectSchema;
 
-// ── Layers: variants a ruleset ships inside its own file ──
+// Layers: variants a ruleset ships inside its own file
 
 /** How many layers one ruleset may declare. They are toggles under the ruleset in the setup
  *  wizard, so this is a ceiling on a list a player has to read before a game starts. */
@@ -17168,7 +17267,7 @@ const rulesetDefinitionBaseSchema = z
 
 type RulesetDefinitionBase = z.infer<typeof rulesetDefinitionBaseSchema>;
 
-// ── Cross-reference checks: everything a name points at must exist ──
+// Cross-reference checks: everything a name points at must exist
 
 /** Why `equals` is not a value this field or list column could hold, or null when it is. Shared by
  *  `hideWhen` and `battle.skills[].alwaysWhen`: a comparison that can never match is a typo. */
@@ -20225,6 +20324,31 @@ function refineRulesetDefinition(def: RulesetDefinitionBase, ctx: z.RefinementCt
         );
       }
     }
+    // A penalty on later attacks (1.856) is a number added to a summed roll.
+    const multiple = combat.attackRoll?.multipleAttack;
+    if (multiple && (pooled || symbolic)) {
+      issue(
+        at("attackRoll", "multipleAttack"),
+        "A penalty on later attacks is added to a summed attack roll, which a dice-pool or symbol-pool fight does not throw: leave multipleAttack out",
+      );
+    }
+    const lighterColumn = multiple?.lighter?.column;
+    if (lighterColumn !== undefined) {
+      const lists = (combat.attacks ?? []).flatMap((source) => {
+        const list = listById.get(source.list);
+        return list ? [list] : [];
+      });
+      const found = lists.flatMap((list) => list.columns.filter((one) => one.id === lighterColumn));
+      const where = at("attackRoll", "multipleAttack", "lighter", "column");
+      if (!found.length) {
+        issue(where, `No attacks list has a column "${lighterColumn}": name a yes-or-no column of one of them`);
+      } else if (found.some((one) => one.type !== "boolean")) {
+        issue(
+          where,
+          `The column "${lighterColumn}" is read as lighter or not, so every attacks list holding it makes it a boolean column`,
+        );
+      }
+    }
     if (naturals && combat.attackRoll!.dice.count !== 1 && (naturals.max !== "none" || naturals.min !== "none")) {
       issue(at("attackRoll", "naturals"), "Natural results need a single die; with several dice use none");
     }
@@ -20686,6 +20810,12 @@ function refineRulesetDefinition(def: RulesetDefinitionBase, ctx: z.RefinementCt
       checkRowSource(source, path);
       if (source.toHit) checkRef(source.toHit, [...path, "toHit"], derivedIds);
       if (source.saveDifficulty) checkRef(source.saveDifficulty, [...path, "saveDifficulty"], derivedIds);
+      if (source.actions) {
+        const priced = listById.get(source.list)?.columns.find((one) => one.id === source.actions!.column);
+        const where = [...path, "actions", "column"];
+        if (!priced) issue(where, `Unknown column "${source.actions.column}"`);
+        else if (priced.type !== "number") issue(where, "The price of a use is read from a number column of this list");
+      }
       if (source.byColumn) {
         if (
           !sheet.lists
@@ -20707,6 +20837,13 @@ function refineRulesetDefinition(def: RulesetDefinitionBase, ctx: z.RefinementCt
       if (standard.has(action)) issue(at("standard", index), `Duplicate standard action "${action}"`);
       standard.add(action);
     });
+    for (const name of Object.keys(combat.standardCosts ?? {})) {
+      if (!standard.has(name))
+        issue(
+          at("standardCosts", name),
+          `"${name}" is priced here but this ruleset has no "${name}" in combat.standard`,
+        );
+    }
     // A part of a standard action nobody can take says nothing, and a save the sheet never declared
     // cannot be rolled with advantage.
     if (combat.standardEffects?.dodge) {
@@ -21921,7 +22058,7 @@ export function parseRulesetDefinition(input: unknown): RulesetParseResult {
   };
 }
 
-// ── Catalog helpers ──
+// Catalog helpers
 
 export type RulesetCatalogHeader = z.infer<typeof catalogSchema>;
 export type RulesetCatalogEntry = z.infer<typeof catalogEntrySchema>;
@@ -24673,6 +24810,7 @@ export function rulesetItemIssues(definition: RulesetDefinition, item: RulesetCa
   // A basic save (1.855) is refused where the attack roll does not read the bands, as in a catalog.
   if (definition.combat?.attackRoll?.outcomes !== "resolution")
     basicSaveIssues(item, [], (_path, message) => found.push(message));
+  lighterIssues(definition, [{ item }], (_path, message) => found.push(message));
   return found;
 }
 
@@ -25299,6 +25437,73 @@ function basicSaveIssues(
   );
 }
 
+/** Every price an action carries (Capability API 1.856) and every `lighter: true` in a ruleset or a
+ *  catalog file: `actions` holding a positive number or a `{ column }`, and `lighter` set to true.
+ *  Read by position, never by key name anywhere: only the objects that accept the keys are looked
+ *  at (an entry's `mechanics`, a creature's actions and `onDeath`, an item's `attack`, `use`,
+ *  `useTable` and `moreUses` rows, and `combat.contests` and `combat.abilities`), because many
+ *  maps are keyed by ids the author chose, and a field or a budget may be called `actions`.
+ *  `visit` gets the path of the key. The import check and the package gate read these alike. */
+export function eachRulesetActionPrice856(document: unknown, visit: (path: (string | number)[]) => void): void {
+  const plain = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+  /** One object that accepts the keys. */
+  const read = (value: unknown, path: (string | number)[]) => {
+    const one = plain(value);
+    if (!one) return;
+    const price = one.actions;
+    if ((typeof price === "number" && price > 0) || typeof plain(price)?.column === "string") {
+      visit([...path, "actions"]);
+    }
+    if (one.lighter === true) visit([...path, "lighter"]);
+  };
+  const each = (value: unknown, path: (string | number)[], inside: (one: unknown, at: (string | number)[]) => void) =>
+    list(value).forEach((one, index) => inside(one, [...path, index]));
+  const entry = (value: unknown, at: (string | number)[]) => {
+    const one = plain(value);
+    if (!one) return;
+    read(one.mechanics, [...at, "mechanics"]);
+    const creature = plain(one.creature);
+    if (creature) {
+      each(creature.actions, [...at, "creature", "actions"], read);
+      read(creature.onDeath, [...at, "creature", "onDeath"]);
+    }
+    const item = plain(one.item);
+    if (item) {
+      read(item.attack, [...at, "item", "attack"]);
+      read(item.use, [...at, "item", "use"]);
+      each(item.useTable, [...at, "item", "useTable"], (row, where) => read(plain(row)?.use, [...where, "use"]));
+      each(item.moreUses, [...at, "item", "moreUses"], (row, where) => read(plain(row)?.use, [...where, "use"]));
+    }
+  };
+  const root = plain(document);
+  if (!root) return;
+  each(root.entries, ["entries"], entry);
+  each(root.catalogs, ["catalogs"], (catalog, at) => each(plain(catalog)?.entries, [...at, "entries"], entry));
+  const combat = plain(root.combat);
+  each(combat?.contests, ["combat", "contests"], read);
+  each(combat?.abilities, ["combat", "abilities"], read);
+}
+
+/** An attack marked lighter (1.856) takes steps the ruleset has to write. Only entries can carry the mark. */
+function lighterIssues(
+  definition: RulesetDefinition,
+  entries: readonly unknown[],
+  add: (path: (string | number)[], message: string) => void,
+): void {
+  if (definition.combat?.attackRoll?.multipleAttack?.lighter) return;
+  eachRulesetActionPrice856({ entries }, (path) => {
+    if (path.at(-1) === "lighter")
+      add(
+        path,
+        '"lighter" marks an attack that takes the lighter steps, so write them in combat.attackRoll.multipleAttack.lighter.steps',
+      );
+  });
+}
+
 export function rulesetCatalogEntryIssues(
   definition: RulesetDefinition,
   catalog: RulesetCatalogHeader,
@@ -25309,6 +25514,7 @@ export function rulesetCatalogEntryIssues(
   const issues: RulesetCatalogEntryIssue[] = [];
   const add = (path: (string | number)[], message: string) => issues.push({ path, message });
   if (definition.combat?.attackRoll?.outcomes !== "resolution") basicSaveIssues(entries, [], add);
+  lighterIssues(definition, entries, (path, message) => add(path.slice(1), message));
   if (catalog.asset)
     builderChoicesIssues(
       {
@@ -26672,7 +26878,7 @@ export function parseRulesetCatalogFile(
   return { ok: true, entries: parsed.data.entries };
 }
 
-// ── Stored sheets ──
+// Stored sheets
 
 /** A sheet as it is stored on a card, a persona or a game. Deliberately loose: it is read
  *  tolerantly against the ruleset's CURRENT schema (unknown keys kept, missing keys defaulted,
@@ -26699,7 +26905,7 @@ export type RulesetSheetEnvelope = z.infer<typeof rulesetSheetEnvelopeSchema>;
 export type RulesetSheetMigration = z.infer<typeof sheetMigrationSchema>;
 export type RulesetSheetMigrationStep = z.infer<typeof sheetMigrationStepSchema>;
 
-// ── Sheets as they travel on a character card or a persona ──
+// Sheets as they travel on a character card or a persona
 
 /** How many rulesets one card or persona may hold a sheet for. */
 export const RULESET_SHEETS_MAX = 32;

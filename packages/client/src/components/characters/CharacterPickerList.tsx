@@ -1,9 +1,7 @@
-// ──────────────────────────────────────────────
 // Character Picker List — the searchable list inside CharacterSelect. `kind="persona"`
 // lists personas (plus the opt-in "Play as a character" section); `kind="character"`
 // lists characters. With `multiple`, rows toggle and the picked ones show as pills on top.
 // The shell (popover, sheet, inline tab) belongs to the caller.
-// ──────────────────────────────────────────────
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Ban, Link2, Plus, UserPlus, Users, X } from "lucide-react";
 import { useEngineTranslation as useUiTranslation } from "../../localization/use-engine-translation";
@@ -12,6 +10,7 @@ import { useCharacterGroups, useCharacterListRows, usePersonaGroups, usePersonas
 import { useUIStore } from "../../stores/ui.store";
 import { PanelVirtualList } from "../panels/PanelVirtualList";
 import { cn, getAvatarCropStyle } from "../../lib/utils";
+import { Avatar } from "../ui/Avatar";
 import { characterMatchesSearch, getCharacterTitle, parseCharacterDisplayData } from "../../lib/character-display";
 import {
   FolderLabel,
@@ -109,7 +108,7 @@ function parseIds(value: string): string[] {
   }
 }
 
-function Avatar({
+function PickerAvatar({
   src,
   name,
   crop,
@@ -118,23 +117,17 @@ function Avatar({
   name: string;
   crop?: Parameters<typeof getAvatarCropStyle>[0];
 }) {
-  if (src) {
-    return (
-      <div className="relative h-8 w-8 shrink-0 overflow-hidden rounded-full border border-foreground/10">
-        <img
-          src={avatarPreviewSrc(src)}
-          alt=""
-          loading="lazy"
-          className="h-full w-full object-cover"
-          style={getAvatarCropStyle(crop)}
-        />
-      </div>
-    );
-  }
   return (
-    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-foreground/10 bg-foreground/10 text-xs font-semibold text-foreground/45">
-      {(name || "?")[0]?.toUpperCase()}
-    </div>
+    <Avatar
+      src={src ? avatarPreviewSrc(src) : null}
+      crop={crop}
+      size="lg"
+      loading="lazy"
+      className="border border-foreground/10"
+      fallbackFrameClassName="bg-foreground/10"
+      fallbackClassName="text-xs font-semibold text-foreground/45"
+      fallback={(name || "?")[0]?.toUpperCase()}
+    />
   );
 }
 
@@ -218,7 +211,7 @@ export function CharacterPickerList({
   // A search opens every folder, so a match is never hidden behind a tap.
   const isOpen = (id: string) => query !== "" || expanded.has(id);
 
-  // ── Personas ──
+  // Personas
   const personas = useMemo(
     () =>
       ((personasQuery.data ?? []) as Persona[])
@@ -246,7 +239,7 @@ export function CharacterPickerList({
     return { personaContents: contents, ungroupedPersonas: visiblePersonas.filter((p) => !grouped.has(p.id)) };
   }, [personaTree, visiblePersonas]);
 
-  // ── Characters ──
+  // Characters
   const allCharacters = useMemo(
     () =>
       ((charactersQuery.data ?? []) as CharacterIdentityChoice[]).filter(
@@ -324,7 +317,7 @@ export function CharacterPickerList({
         picked={characterSet.has(character.id)}
         multiple={multiple}
         onClick={() => onPickCharacter?.(character.id)}
-        art={<Avatar src={character.avatarPath} name={data.name} crop={data.avatarCrop} />}
+        art={<PickerAvatar src={character.avatarPath} name={data.name} crop={data.avatarCrop} />}
         title={data.name}
         subtitle={getCharacterTitle(data) || (isPersona ? t("ui.chat.personapicker.characterSource") : null)}
         badge={badge?.(character.id)}
@@ -340,7 +333,7 @@ export function CharacterPickerList({
       picked={personaSet.has(persona.id)}
       multiple={multiple}
       onClick={() => onPickPersona?.(persona.id)}
-      art={<Avatar src={persona.avatarPath} name={persona.name} crop={persona.avatarCrop} />}
+      art={<PickerAvatar src={persona.avatarPath} name={persona.name} crop={persona.avatarCrop} />}
       title={persona.name || "?"}
       subtitle={persona.comment}
       badge={badge?.(persona.id)}

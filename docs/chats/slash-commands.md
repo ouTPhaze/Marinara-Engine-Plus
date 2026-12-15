@@ -7,7 +7,7 @@ A slash command is a shortcut you type in the message box, starting with `/`, to
 1. Type the command in the message box at the bottom of a chat.
 2. Click **Send**, or press <kbd>Enter</kbd> if **Send on Enter** is on for your chat mode. See [Sending and Streaming](sending-and-streaming.md#send-on-enter).
 
-As soon as you type `/`, a menu of matching commands appears above the box. Each row shows the command format and a short description. Click a row to fill it into the box, add any extra text, and send. The row stays while you type the space after a command's name, so you can still read its format. The first <kbd>Enter</kbd> then only closes the menu. The box hint also mentions commands: **Write your response, / for commands** in Roleplay, and "Message @Alice, / for commands" in Conversation. The plus menu next to the box offers the most-used commands as rows, and most of them open a form that fills in the command for you: see [The plus menu](sending-and-streaming.md#the-plus-menu).
+As soon as you type `/`, a menu of matching commands appears above the box. Each row shows the command format and a short description. Click a row to fill it into the box, add any extra text, and send. The row stays while you type the space after a command's name, so you can still read its format. The first <kbd>Enter</kbd> then only closes the menu. The box hint also mentions commands: **Write your response, / for commands** in Roleplay, and "Message @Alice, / for commands" in Conversation. The plus menu next to the box offers the most-used commands as rows, and most of them open a form that fills in the command for you: see [The plus menu](sending-and-streaming.md#the-plus-menu). That includes `/hide`, `/unhide`, `/goto`, `/scene` and `/prompt` in both modes, and in Roleplay `/as`, `/html` and the `/impersonate` commands.
 
 In the tables, the format of each command is in its row. Replace bracketed labels such as `[name]` or `[range]` with your own values and do not type the brackets. Inputs marked `(optional)` can be left out. A `|` separates alternatives. Many commands have shorter aliases, such as `/cont` for `/continue`. To see every command in the app, type:
 
@@ -34,6 +34,7 @@ These work in Conversation and Roleplay.
 | `/hide` | Hides messages from the model on future turns. Format: `/hide [range] [name (optional)]`. |
 | `/unhide` | Puts globally hidden messages back. Format: `/unhide [range]`. |
 | `/sys` | Adds a system message. It shows in the chat and steers the model, but no character speaks it. Also `/system`. Format: `/sys [message]`. |
+| `/prompt` | Opens the prompt preview for this chat without sending a message. Typing `{{prompt}}` does the same. See [Peek Prompt](peek-prompt.md). |
 | `/macros` | Lists prompt macros such as `{{user}}` and `{{char}}`. Also `/macro`. |
 | `/photo` | Opens **Generate a picture**, to make a picture and attach it to your next message. What you type after the command becomes its description. Needs the Illustrator agent. See [Generate a picture](sending-and-streaming.md#generate-a-picture). Format: `/photo [what it shows (optional)]`. |
 | `/remind` | Sets a timer, then posts a reminder in the chat. Also `/reminder`, `/timer`. Format: `/remind [time] [message]`. |
@@ -64,7 +65,7 @@ Quote names that contain spaces. The older name-first forms such as `/hide Mauki
 | Command | What it does |
 | --- | --- |
 | `/guided` | Steers the next reply. Also `/narrator`, `/narrate`, `/nar`. Format: `/guided [direction]`. |
-| `/as` | Posts a message as a character, or asks that character to reply. Also `/respond`. Format: `/as [name] [message (optional)]`. |
+| `/as` | Posts a message as a character, or asks that character to reply. Files attached in the box go with the character's message. Also `/respond`. Format: `/as [name] [message (optional)]`. |
 | `/emote` | Lists or switches a sprite expression. Also `/emotion`, `/sprite`. Format: `/emote [expression]`. |
 | `/roll` | Rolls dice and posts the result. Also `/r`, `/dice`. Format: `/roll [dice (optional)]`. |
 | `/random` | Asks the model to add a surprise event. Also `/rand`, `/event`. |
@@ -90,7 +91,7 @@ Most of these work best in Roleplay. `/scene` is run from a Conversation. `/impe
 
 ### Post as a character
 
-Leave out the message to have the model write that character's next response.
+Leave out the message to have the model write that character's next response. Files attached in the box are posted with the character's message, as if that character sent them. With files and no message, the files are posted on their own. If you picked a message to reply to, the character's message replies to it.
 
 ```text
 /as Dottore "The experiment begins."

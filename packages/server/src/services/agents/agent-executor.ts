@@ -1,15 +1,10 @@
 import { roomAgentAllowed } from "../multiplayer/generation-policy.js";
 import { resolvePersonaStatBars } from "./persona-stat-bars.js";
-// ──────────────────────────────────────────────
-// Agent Executor — Single & Batched LLM execution
-// ──────────────────────────────────────────────
-import { existsSync, readdirSync, statSync, type Dirent } from "node:fs";
 import {
   buildCharacterAppearanceReferenceBlock,
   buildCharacterNegativeTagsReferenceBlock,
   buildIllustratorAppearanceSources,
 } from "../image/character-prompts.js";
-import { basename, extname, join, relative, resolve } from "node:path";
 import {
   measureContextBudget,
   type BaseLLMProvider,
@@ -19,7 +14,16 @@ import {
   type LLMToolCall,
   type LLMUsage,
 } from "../llm/base-provider.js";
-import { withWriterReferencePictures, writerVisionKey } from "../image/writer-reference-pictures.js";
+import {
+  attachWriterReferencePictures,
+  KNOWLEDGE_PAGE_PICTURES_MEMORY_KEY,
+  logWriterReferenceAttach,
+  readWriterReferencePayload,
+  withWriterReferenceFallback,
+  withWriterReferencePictures,
+  writerRejectsPictures,
+  writerVisionKey,
+} from "../image/writer-reference-pictures.js";
 import { withThinkingHeadroom, type AgentGenerationParameters } from "../generation/agent-generation-parameters.js";
 import { runWithFallbackAgents } from "../generation/fallback-notification.js";
 import type {
@@ -43,6 +47,8 @@ import {
   isTrackerRowsUpdate,
   MIN_AGENT_MAX_TOKENS,
   normalizeCustomAgentCapabilities,
+  musicPackageSourceId,
+  isPackageMusicProvider,
   getAgentCardContextMode,
   getAgentContextSources,
   previousAgentOutputText,
@@ -67,6 +73,7 @@ import {
   isDebugAgentsEnabled,
 } from "../../config/runtime-config.js";
 import { logger, logDebugOverride } from "../../lib/logger.js";
+import { collectExternalLocalMusicTracks, normalizeExternalMusicFolder } from "../../platform/local-music-folder.js";
 import { messageTextWithImagesForLog } from "../../lib/log-redaction.js";
 import { failureLevel } from "../../lib/log-context.js";
 import { repairJsonText } from "../../lib/json-repair.js";
@@ -74,6 +81,7 @@ import { LOCAL_SIDECAR_MODEL } from "../llm/local-sidecar.js";
 import { normalizeGemma4Delimiters } from "../llm/textual-tool-call-parser.js";
 import { wrapContent } from "../prompt/format-engine.js";
 import { sanitizePromptLeaf } from "../prompt/prompt-escaping.js";
+import { escapeXmlAttribute } from "../prompt/xml-escaping.js";
 import { settleAgentJobsWithConcurrencyLimit } from "./agent-concurrency.js";
 import { completeAgentCall } from "./agent-progress.js";
 import { replyUnfinished } from "../generation/empty-response-reason.js";
@@ -211,15 +219,29 @@ export interface AgentToolContext {
   executeToolCall: (call: LLMToolCall) => Promise<string>;
 }
 
-type MusicProvider = "spotify" | "youtube" | "custom";
+/** The Music DJ provider: an Engine player, or a package's source id (`package:` player source, prefix removed). */
+type MusicProvider = string;
 type CustomMusicSource = "game-assets" | "folder";
-const LOCAL_MUSIC_PATH_PREFIX = "local-music:";
-const LOCAL_MUSIC_AUDIO_EXTENSIONS = new Set([".mp3", ".ogg", ".wav", ".flac", ".m4a", ".aac", ".webm"]);
 
 function getMusicProvider(settings: Record<string, unknown> | null | undefined): MusicProvider {
   const raw = settings?.musicProvider ?? settings?.musicPlayerSource;
   if (raw === "custom") return "custom";
-  return raw === "youtube" ? "youtube" : "spotify";
+  if (raw === "youtube") return "youtube";
+  const packageId = musicPackageSourceId(raw);
+  if (packageId) return packageId;
+  if (isPackageMusicProvider(raw)) return raw;
+  return "spotify";
+}
+
+function musicProviderLabel(provider: MusicProvider): string {
+  if (provider === "custom") return "Custom local music";
+  if (provider === "youtube") return "YouTube";
+  if (provider === "spotify") return "Spotify";
+  return provider
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
 }
 
 function getCustomMusicSource(settings: Record<string, unknown> | null | undefined): CustomMusicSource {
@@ -244,13 +266,30 @@ function musicDjUsesCustom(config: Pick<AgentExecConfig, "type" | "settings">): 
   return config.type === "spotify" && getMusicProvider(config.settings) === "custom";
 }
 
+function musicDjUsesPackageProvider(config: Pick<AgentExecConfig, "type" | "settings">): boolean {
+  return config.type === "spotify" && isPackageMusicProvider(getMusicProvider(config.settings));
+}
+
 function musicDjUsesJsonOnlyProvider(config: Pick<AgentExecConfig, "type" | "settings">): boolean {
-  return musicDjUsesYoutube(config) || musicDjUsesCustom(config);
+  return musicDjUsesYoutube(config) || musicDjUsesCustom(config) || musicDjUsesPackageProvider(config);
 }
 
 function getDefaultPromptForAgent(config: Pick<AgentExecConfig, "type" | "settings">): string {
   if (musicDjUsesYoutube(config)) return getDefaultAgentPrompt("youtube");
   if (musicDjUsesCustom(config)) return getDefaultAgentPrompt("local-music");
+  if (musicDjUsesPackageProvider(config)) {
+    // The package ships its prompt beside its source, under the template id that is the source id.
+    const provider = getMusicProvider(config.settings);
+    const templates = Array.isArray(config.settings?.promptTemplates) ? config.settings.promptTemplates : [];
+    const option = templates.find(
+      (entry): entry is { id: string; promptTemplate: string } =>
+        !!entry &&
+        typeof entry === "object" &&
+        (entry as { id?: unknown }).id === provider &&
+        typeof (entry as { promptTemplate?: unknown }).promptTemplate === "string",
+    );
+    if (option) return option.promptTemplate;
+  }
   return getDefaultAgentPrompt(config.type);
 }
 
@@ -978,6 +1017,17 @@ async function runAgent(
               ? buildBeholderMessages(config, template, context)
               : buildStandardAgentMessages(config, template, context),
     );
+    // Knowledge Retrieval file pages with little text go as pictures; a model that refuses pictures runs without,
+    // and once its refusal is on record for this connection and model, the pictures are not sent again.
+    if (config.type === "knowledge-retrieval") {
+      const pagePictures = readWriterReferencePayload(context.memory, KNOWLEDGE_PAGE_PICTURES_MEMORY_KEY);
+      const visionKey = writerVisionKey(config.connectionId, model);
+      if (pagePictures && !writerRejectsPictures(visionKey)) {
+        logWriterReferenceAttach("Knowledge Retrieval file pages", pagePictures);
+        messages = attachWriterReferencePictures(messages, pagePictures);
+        provider = withWriterReferenceFallback(provider, pagePictures, visionKey);
+      }
+    }
     // Writer reference pictures (V-102 Fallback A): the image connection drops them, so the writer sees them.
     if (config.type === "illustrator") {
       ({ messages, provider } = withWriterReferencePictures(
@@ -1471,9 +1521,7 @@ async function executeAgentWithTools(
   };
 }
 
-// ──────────────────────────────────────────────
 // Batched Execution — Multiple agents in one LLM call
-// ──────────────────────────────────────────────
 
 /**
  * Execute multiple agents in a single LLM call.
@@ -1809,7 +1857,6 @@ function buildBatchSystemPrompt(
     `</role>`,
   ].join("\n");
 
-  // ── Agents ──
   parts.push(`<agents>`);
   parts.push(`Fulfill each of the requested tasks here and return the outputs in the formats they're specified:`);
   for (const config of configs) {
@@ -1826,7 +1873,7 @@ function buildBatchSystemPrompt(
   }
   parts.push(`</agents>`);
 
-  // ── Agent-specific extras (sprites, backgrounds, etc.) ──
+  // Agent-specific extras (sprites, backgrounds, etc.)
   const extras = buildAgentExtras(
     context,
     configs.map((c) => c.type),
@@ -2052,7 +2099,7 @@ function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// ── Helpers ──
+// Helpers
 
 function makeError(config: AgentExecConfig, error: string, startTime: number): AgentResult {
   return {
@@ -2553,65 +2600,6 @@ function formatLocalMusicTrackName(name: string): string {
   return name.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function encodeLocalMusicPath(path: string): string {
-  return Buffer.from(path, "utf8").toString("base64url");
-}
-
-function normalizeExternalMusicFolder(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  return resolve(trimmed);
-}
-
-interface LocalMusicTrack {
-  path: string;
-  name: string;
-  tags: string;
-}
-
-function collectExternalLocalMusicTracks(root: string, maxTracks = 120): LocalMusicTrack[] {
-  const tracks: LocalMusicTrack[] = [];
-  if (!existsSync(root)) return tracks;
-  try {
-    if (!statSync(root).isDirectory()) return tracks;
-  } catch (error) {
-    logger.debug(error, "[music-dj] Could not inspect custom music folder");
-    return tracks;
-  }
-
-  const walk = (dir: string) => {
-    if (tracks.length >= maxTracks) return;
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch (error) {
-      logger.debug(error, "[music-dj] Could not read custom music folder");
-      return;
-    }
-
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (tracks.length >= maxTracks || entry.name.startsWith(".")) continue;
-      const entryPath = join(dir, entry.name);
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        walk(entryPath);
-        continue;
-      }
-      if (!entry.isFile() || !LOCAL_MUSIC_AUDIO_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue;
-      const relativePath = relative(root, entryPath);
-      tracks.push({
-        path: `${LOCAL_MUSIC_PATH_PREFIX}${encodeLocalMusicPath(entryPath)}`,
-        name: formatLocalMusicTrackName(basename(entry.name, extname(entry.name))),
-        tags: relativePath.split(/[\\/]/).slice(0, -1).filter(Boolean).join(", "),
-      });
-    }
-  };
-
-  walk(root);
-  return tracks;
-}
-
 function buildGameAssetsLocalMusicBlock(settings: Record<string, unknown>): string {
   const folder = normalizeCustomMusicFolder(settings.customMusicFolder ?? settings.localMusicFolder);
   const folderPrefix = folder === "music" ? "music/" : `${folder}/`;
@@ -2652,7 +2640,7 @@ function buildExternalLocalMusicBlock(settings: Record<string, unknown>): string
   } else {
     for (const track of tracks) {
       parts.push(
-        `- path="${escapeXml(track.path)}" name="${escapeXml(track.name)}"${
+        `- path="${escapeXml(track.path)}" name="${escapeXml(formatLocalMusicTrackName(track.name))}"${
           track.tags ? ` tags="${escapeXml(track.tags)}"` : ""
         }`,
       );
@@ -2672,13 +2660,16 @@ function buildSpotifyAgentMessages(config: AgentExecConfig, template: string, co
   const isGame = context.chatMode === "game";
   const turnLabel = isGame ? "game" : "roleplay";
   const musicProvider = getMusicProvider(config.settings);
-  const providerLabel =
-    musicProvider === "custom" ? "Custom local music" : musicProvider === "youtube" ? "YouTube" : "Spotify";
+  const providerLabel = musicProviderLabel(musicProvider);
   const extras = buildAgentExtras(
     context,
     [musicProvider === "custom" ? "custom-music" : musicProvider],
     allSourcesWithAgentLorebookChoice(config),
   );
+  // A package source has no built-in retry block of its own; it reads the shared Music DJ constraint note.
+  if (isPackageMusicProvider(musicProvider) && context.memory._customMusicDjConstraints) {
+    extras.rules += `\n<music_dj_constraints>\n${JSON.stringify(context.memory._customMusicDjConstraints)}\n</music_dj_constraints>`;
+  }
   const systemPrompt = joinAgentPromptBlocks([
     [`<role>`, `You are the Music DJ agent using ${providerLabel} for the current ${turnLabel} turn.`, `</role>`].join(
       "\n",
@@ -2740,6 +2731,12 @@ function buildSpotifyAgentMessages(config: AgentExecConfig, template: string, co
       isGame
         ? `Pick one exact local track path for this game turn only, or return "none" if no listed track fits.`
         : `Pick one exact local track path for this roleplay turn, or return "none" if no listed track fits.`,
+    );
+  } else if (isPackageMusicProvider(musicProvider)) {
+    userParts.push(
+      isGame
+        ? `Pick the music intent for this game turn only and return the JSON the template asks for; the ${providerLabel} player applies it.`
+        : `Pick the music intent for this roleplay turn and return the JSON the template asks for; the ${providerLabel} player applies it.`,
     );
   } else {
     userParts.push(
@@ -2834,10 +2831,6 @@ export function extractErrorMessage(err: unknown, fallback = "Agent execution fa
     return `${err.message}: ${cause.message}`;
   }
   return err.message || fallback;
-}
-
-function escapeXmlAttribute(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export function buildCommittedTrackerStateContext(
@@ -3022,10 +3015,10 @@ function buildAgentMessages(
     authorNotes?: string;
   } = {},
 ): ChatMessage[] {
-  // ── 1. System message — already contains <role>, <lore>, <agents>, and extras ──
+  // 1. System message — already contains <role>, <lore>, <agents>, and extras
   const messages: ChatMessage[] = [{ role: "system", content: systemPrompt }];
 
-  // ── 2. Chat history as proper multi-turn messages ──
+  // 2. Chat history as proper multi-turn messages
   appendAgentHistoryMessages(messages, context, {
     contextSize,
     includeMessageIds: options.includeMessageIds,
@@ -3034,7 +3027,7 @@ function buildAgentMessages(
   });
   insertAgentAuthorNotes(messages, options.authorNotes, context.authorNotesDepth);
 
-  // ── 3. Final instruction (user message) ──
+  // 3. Final instruction (user message)
   const finalParts: string[] = [];
 
   // This turn's data changes every turn, so it sits after the history: the prompt above it stays cacheable.
@@ -4001,6 +3994,8 @@ const TEXT_RESULT_TYPES = new Set<AgentResultType>(["context_injection", "direct
 export function resolveAgentResultType(config: Pick<AgentExecConfig, "type" | "settings">): AgentResultType {
   if (musicDjUsesYoutube(config)) return "youtube_control";
   if (musicDjUsesCustom(config)) return "local_music_control";
+  // A package source reads the same non-Spotify control payload; the client hands it to the active source.
+  if (musicDjUsesPackageProvider(config)) return "local_music_control";
   if (config.type === "html" || config.type === "advanced-html") return "text_rewrite";
   const configured = config.settings?.resultType;
   if (typeof configured === "string" && AGENT_RESULT_TYPES.has(configured as AgentResultType)) {

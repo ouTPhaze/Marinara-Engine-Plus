@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Slash Commands — SillyTavern-style / commands
-// ──────────────────────────────────────────────
 import { api } from "./api-client";
 import { useChatStore } from "../stores/chat.store";
 import { useUIStore } from "../stores/ui.store";
@@ -42,6 +39,11 @@ export interface SlashCommand {
   local?: boolean;
   /** Leaves the files attached in the composer where they are (`/photo` adds its picture to them). */
   keepsAttachments?: boolean;
+  /**
+   * Run from a menu form, it still takes the files attached in the box and the reply target, as typing it does
+   * (Speak as runs `/as`). Other menu rows leave the box alone.
+   */
+  takesComposerFiles?: boolean;
   /** Execute the command. Returns a string result, or null if it dispatches an action elsewhere. */
   execute: (args: string, ctx: SlashCommandContext) => Promise<SlashCommandResult>;
 }
@@ -78,10 +80,12 @@ export interface SlashCommandContext {
     content: string;
     characterId?: string | null;
     extra?: Record<string, unknown>;
+    /** Takes the composer's files and reply target, as a user message always does (`/as` posting as a character). */
+    fromComposer?: boolean;
   }) => void | Promise<void>;
   /** Prepare typed text as a normal send would store it: user-input regex, input translation and macros. */
   prepareUserMessage: (text: string) => Promise<string>;
-  /** Whether the composer had files attached, which a posted user message carries (/send). */
+  /** Whether the composer had files attached, which a posted user message carries (/send, and /as). */
   hasComposerAttachments?: boolean;
   /** Invalidate chat queries to refresh the UI */
   invalidate: () => void;
@@ -115,6 +119,8 @@ export interface SlashCommandContext {
     promptTemplateId?: string,
     characterNames?: string[],
   ) => void | Promise<void>;
+  /** Open the prompt preview for the chat, as typing `{{prompt}}` does. */
+  peekPrompt?: () => void;
   /** Make one in-world HTML artifact on the latest reply. */
   html?: (prompt: string) => void | Promise<void>;
   /** Open the Generate a picture form, with what `/photo` was given as its description. */
@@ -134,8 +140,9 @@ export interface SlashCommandContext {
 }
 
 /**
- * A typed command runs after the composer is cleared. The user message it posts (/send) takes the
- * composer's attachments and reply target with it, as Send does. Other messages are unchanged.
+ * A typed command runs after the composer is cleared. The user message it posts (/send), or a message marked
+ * `fromComposer` (/as), takes the composer's attachments and reply target with it, as Send does. Other messages are
+ * unchanged.
  */
 export function withComposerReplyAndAttachments(
   ctx: SlashCommandContext,
@@ -149,8 +156,8 @@ export function withComposerReplyAndAttachments(
   return {
     ...ctx,
     hasComposerAttachments: attachments.length > 0,
-    createMessage: async (data) => {
-      if (data.role !== "user") return ctx.createMessage(data);
+    createMessage: async ({ fromComposer, ...data }) => {
+      if (data.role !== "user" && !fromComposer) return ctx.createMessage(data);
       // A reply picked while the command was preparing its text stays for the next message.
       if (replyTo && useChatStore.getState().replyDrafts.get(ctx.chatId) === replyTo) {
         useChatStore.getState().setReplyDraft(ctx.chatId, null);
@@ -287,7 +294,7 @@ async function translateSlash(key: string, options?: Record<string, unknown>): P
   return translate(key, options);
 }
 
-// ── Dice roller ────────────────
+// Dice roller
 
 function parseDice(notation: string): ParsedDiceNotation | null {
   const parsed = parseDicePool(notation);
@@ -322,7 +329,7 @@ async function rollExtensionDice(notation: string, ctx: SlashCommandContext): Pr
   return { handled: true };
 }
 
-// ── Reminder parser ────────────────
+// Reminder parser
 
 function parseReminder(input: string): { ms: number; timeStr: string; message: string } | null {
   const match = input.match(/^((?:\d+[hms])+)\s+(.+)$/is);
@@ -372,7 +379,7 @@ async function buildMacroHelpText(): Promise<string> {
     ),
     "",
     "Input Actions:",
-    "{{prompt}} - Open the prompt preview for the current chat without sending a message",
+    "To open the prompt preview for the current chat without sending a message, use /prompt (typing {{prompt}} does the same).",
   ].join("\n");
 }
 
@@ -595,7 +602,7 @@ function stripSingleWrappingQuotePair(input: string): string {
   return trimmed;
 }
 
-function resolveAsCommandTarget(
+export function resolveAsCommandTarget(
   args: string,
   characters: Array<{ id: string | null; name: string }>,
 ): { target: { id: string | null; name: string } | null; requestedName: string; message: string } {
@@ -704,13 +711,16 @@ function isConversationStatusValue(value: string): value is ConversationStatusVa
   return CONVERSATION_STATUS_VALUES.includes(value as ConversationStatusValue);
 }
 
-// ── Message index parser (for /hide and /unhide) ────────────────
+// Message index parser (for /hide and /unhide)
 
 /**
  * Parse a message index expression into a sorted, deduplicated array of
  * 1-indexed positions. Supports: `5`, `3-8`, `2,5,9`, `2-5,8,12-14`.
  * Returns null if the expression is empty or contains invalid tokens.
  */
+// No chat comes near this many messages; a larger number is a typo, and expanding it would freeze the page.
+const MAX_MESSAGE_INDEX = 100_000;
+
 function parseMessageIndices(input: string): number[] | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
@@ -729,6 +739,7 @@ function parseMessageIndices(input: string): number[] | null {
       const start = Number.parseInt(range[1]!, 10);
       const end = Number.parseInt(range[2]!, 10);
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < 1) return null;
+      if (start > MAX_MESSAGE_INDEX || end > MAX_MESSAGE_INDEX) return null;
       const lo = Math.min(start, end);
       const hi = Math.max(start, end);
       for (let i = lo; i <= hi; i++) indices.add(i);
@@ -736,7 +747,7 @@ function parseMessageIndices(input: string): number[] | null {
       // Single number
       if (!/^\d+$/u.test(segment)) return null;
       const n = Number.parseInt(segment, 10);
-      if (!Number.isFinite(n) || n < 1) return null;
+      if (!Number.isFinite(n) || n < 1 || n > MAX_MESSAGE_INDEX) return null;
       indices.add(n);
     }
   }
@@ -812,7 +823,7 @@ function readHiddenFromAICharacterIds(extra: unknown): string[] {
   return Array.from(new Set(value.filter((id): id is string => typeof id === "string" && !!id.trim())));
 }
 
-// ── Command definitions ────────────────
+// Command definitions
 
 /** Reminders still waiting, by chat and "set" note: identical reminders in one chat share a note until the last fires. */
 const pendingReminderNotes = new Map<string, number>();
@@ -973,6 +984,7 @@ const COMMANDS: SlashCommand[] = [
   {
     name: "as",
     aliases: ["respond"],
+    takesComposerFiles: true,
     description: "Post a message as a character, or generate that character's next response",
     usage: "/as [name] [message (optional)]",
     async execute(args, ctx) {
@@ -993,18 +1005,19 @@ const COMMANDS: SlashCommand[] = [
         };
       }
 
-      if (message) {
+      // Files attached in the box go with the character's message; with no text they post on their own, as /send does.
+      if (message || ctx.hasComposerAttachments) {
         if (!target.id) {
           return {
             handled: true,
             feedback: `Character metadata for "${target.name}" is still loading. Try again in a moment.`,
           };
         }
-        await ctx.createMessage({ role: "assistant", characterId: target.id, content: message });
+        await ctx.createMessage({ role: "assistant", characterId: target.id, content: message, fromComposer: true });
         return { handled: true };
       }
 
-      // No explicit text: preserve the existing shortcut that asks the model to
+      // No text and no files: preserve the existing shortcut that asks the model to
       // continue as the named character.
       await ctx.generate({
         chatId: ctx.chatId,
@@ -1883,6 +1896,17 @@ const COMMANDS: SlashCommand[] = [
 
       ctx.invalidate();
       toast.success(`Restored ${targetIds.length} message${targetIds.length !== 1 ? "s" : ""} to AI context`);
+      return { handled: true };
+    },
+  },
+  {
+    name: "prompt",
+    description: "Open the prompt preview for the current chat without sending a message",
+    usage: "/prompt",
+    local: true,
+    async execute(_args, ctx) {
+      if (!ctx.peekPrompt) return { handled: true, feedback: await translateSlash("ui.chat.slash.prompt.unavailable") };
+      ctx.peekPrompt();
       return { handled: true };
     },
   },

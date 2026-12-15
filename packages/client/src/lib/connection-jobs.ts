@@ -1,10 +1,9 @@
-// ──────────────────────────────────────────────
 // Connection jobs — every job a Model can do, in display order. The Defaults box, the Add
 // window's "For a job" list, the pickers and the model-row role badges all read this one table,
 // so a new job or a changed rule is one edit here.
-// ──────────────────────────────────────────────
 import {
   BrainCircuit,
+  CalendarClock,
   Database,
   Eye,
   Film,
@@ -140,6 +139,16 @@ const JOB_LIST = [
     feature: "visionConnectionId",
     fallbackFeature: "visionFallbackConnectionId",
     follows: "off",
+  },
+  {
+    key: "schedules",
+    icon: CalendarClock,
+    group: "background",
+    kind: "chat",
+    feature: "scheduleConnectionId",
+    fallbackFeature: "scheduleFallbackConnectionId",
+    follows: "main",
+    add: false,
   },
 ] as const satisfies readonly Job[];
 

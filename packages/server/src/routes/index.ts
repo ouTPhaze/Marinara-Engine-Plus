@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Route Registration
-// ──────────────────────────────────────────────
 import type { FastifyInstance } from "fastify";
 import { chatsRoutes } from "./chats.routes.js";
 import { chatInsightsRoutes } from "./chat-insights.routes.js";
@@ -28,8 +25,7 @@ import { avatarGenerationRoutes } from "./avatar-generation.routes.js";
 import { spritesRoutes } from "./sprites.routes.js";
 import { adminRoutes } from "./admin.routes.js";
 import { regexScriptsRoutes } from "./regex-scripts.routes.js";
-import { customEmojisRoutes } from "./custom-emojis.routes.js";
-import { customStickersRoutes } from "./custom-stickers.routes.js";
+import { customEmojisRoutes, customStickersRoutes } from "./custom-emojis-stickers.routes.js";
 import { encounterRoutes } from "./encounter.routes.js";
 import { sceneRoutes } from "./scene.routes.js";
 import { fontsRoutes } from "./fonts.routes.js";
@@ -87,7 +83,8 @@ import { androidLocalAuthRoutes } from "../middleware/android-local-auth.js";
 import { loginRoutes } from "../middleware/basic-auth.js";
 import { multiplayerRoutes } from "./multiplayer.routes.js";
 import { MultiplayerService, type MultiplayerGameRuntime } from "../services/multiplayer/service.js";
-import { isLiteBuild, loadTlsOptions, multiplayerAvailable } from "../config/runtime-config.js";
+import { loadTlsOptions, multiplayerAvailable } from "../config/runtime-config.js";
+import { getHostCapabilities } from "../platform/host.js";
 
 export async function registerRoutes(app: FastifyInstance) {
   // Sibling routes must see the same in-flight generations as the generation plugin.
@@ -206,7 +203,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(customAgentRepositoriesRoutes, { prefix: "/api/custom-agent-repositories" });
   await app.register(personalExtensionsRoutes, { prefix: "/api/personal-extensions" });
   await app.register(notificationSoundRoutes, { prefix: "/api/notification-sound" });
-  if (!isLiteBuild()) {
+  if (getHostCapabilities().localModels) {
     await app.register(sidecarRoutes, { prefix: "/api/sidecar" });
   }
 }

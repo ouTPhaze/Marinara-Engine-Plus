@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Panel: Settings (polished)
-// ──────────────────────────────────────────────
 import {
   TRACKER_DATA_PANEL_SECTIONS,
   TRACKER_PANEL_DEFAULT_BACKGROUND_COLOR,
@@ -33,6 +30,7 @@ import {
 import { UILanguageSetting } from "./settings/UILanguageSetting";
 import { LanguagePicker } from "../ui/LanguagePicker";
 import { Select } from "../ui/Select";
+import { Slider } from "../ui/Slider";
 import { Tabs } from "../ui/Tabs";
 import { MultiplayerSettings } from "../../features/multiplayer/MultiplayerSettings";
 import { useLocalizedUiText } from "../../localization/use-localized-ui-text";
@@ -49,6 +47,7 @@ import {
   type SettingsSectionId,
   type SettingsTabId,
 } from "../../lib/settings-registry";
+import { pickFiles } from "../../lib/pick-files";
 import { cn, copyToClipboard } from "../../lib/utils";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -87,6 +86,7 @@ import { useCardPacking } from "../ui/card-packing";
 import type { TFunction } from "i18next";
 import { useTranslation, useTranslation as useUiTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { toastError } from "../../lib/error-text";
 import {
   APP_VERSION,
   CONVERSATION_CALL_CHARACTER_VIDEO_CLIP_KINDS,
@@ -218,7 +218,7 @@ import { PushNotificationSettings } from "./settings/PushNotificationSettings";
 import { UiStyleSettings } from "./settings/UiStyleSettings";
 import { PromptOverridesEditor } from "./settings/PromptOverridesEditor";
 import { BackgroundPicker } from "./settings/BackgroundPicker";
-import { AccessStatusSettings, AdminSecretMaker } from "./settings/AccessStatusSettings";
+import { AccessStatusSettings, AdminAccessHeading, AdminSecretMaker } from "./settings/AccessStatusSettings";
 import { RequestTimeoutSettings } from "./settings/RequestTimeoutSettings";
 import { FEATURE_SWITCHES_CONTROL_ID, FeatureSwitchesSettings } from "./settings/FeatureSwitchesSettings";
 import { CustomGenerationParametersSettings } from "./settings/CustomGenerationParametersSettings";
@@ -247,6 +247,7 @@ import {
 import { setTapTimingsEnabled, useTapTimingsEnabled } from "../layout/TapTimings";
 import { Spinner } from "@/components/ui/Spinner";
 import { Checkbox } from "@/components/ui/Checkbox";
+import { REDUCED_MOTION_QUERY } from "../../hooks/use-match-media";
 
 type CustomFontFace = {
   filename: string;
@@ -1525,12 +1526,20 @@ export function SettingsPanel() {
     const stopWatching = () => {
       observer?.disconnect();
       document.removeEventListener("focusin", cancelOutsideFocus);
+      document.removeEventListener("focusin", cancelForDialog);
     };
     const cancelOutsideFocus = (event: FocusEvent) => {
       if (!(event.target instanceof Node) || settingsRootRef.current?.contains(event.target)) return;
       stopWatching();
       setSearchJump(null);
     };
+    // A dialog that takes focus before the jump lands keeps it. WebKit can hold the frames below back until the
+    // section has loaded, past the loading check further down, so this listens from the start.
+    const cancelForDialog = (event: FocusEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('[aria-modal="true"]')) return;
+      cancelOutsideFocus(event);
+    };
+    document.addEventListener("focusin", cancelForDialog);
     let frame = window.requestAnimationFrame(() => {
       frame = window.requestAnimationFrame(() => {
         const panel = activePanelRef.current;
@@ -1549,7 +1558,7 @@ export function SettingsPanel() {
             .querySelectorAll("[data-settings-search-target]")
             .forEach((previous) => previous.removeAttribute("data-settings-search-target"));
           if (control) control.setAttribute("data-settings-search-target", "true");
-          const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          const reducedMotion = window.matchMedia(REDUCED_MOTION_QUERY).matches;
           const top = target.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop;
           panel.scrollTo({ top: Math.max(0, top - 12), behavior: reducedMotion ? "instant" : "smooth" });
           const fieldSelector =
@@ -2253,6 +2262,8 @@ function GeneralSettings() {
   const enableStreaming = useUIStore((s) => s.enableStreaming);
   const notificationPosition = useUIStore((s) => s.notificationPosition);
   const setNotificationPosition = useUIStore((s) => s.setNotificationPosition);
+  const showIllustratorReasonToasts = useUIStore((s) => s.showIllustratorReasonToasts);
+  const setShowIllustratorReasonToasts = useUIStore((s) => s.setShowIllustratorReasonToasts);
   const setEnableStreaming = useUIStore((s) => s.setEnableStreaming);
   const streamingSpeed = useUIStore((s) => s.streamingSpeed);
   const setStreamingSpeed = useUIStore((s) => s.setStreamingSpeed);
@@ -2299,6 +2310,10 @@ function GeneralSettings() {
   const setEditLastMessageOnArrowUp = useUIStore((s) => s.setEditLastMessageOnArrowUp);
   const editMessageOnDoubleClick = useUIStore((s) => s.editMessageOnDoubleClick);
   const setEditMessageOnDoubleClick = useUIStore((s) => s.setEditMessageOnDoubleClick);
+  const contextMenusEnabled = useUIStore((s) => s.contextMenusEnabled);
+  const setContextMenusEnabled = useUIStore((s) => s.setContextMenusEnabled);
+  const contextMenuSurfaces = useUIStore((s) => s.contextMenuSurfaces);
+  const setContextMenuSurfaceEnabled = useUIStore((s) => s.setContextMenuSurfaceEnabled);
 
   return (
     <div className="flex flex-col gap-3">
@@ -2384,6 +2399,13 @@ function GeneralSettings() {
             className="w-full rounded-lg bg-[var(--secondary)] px-3 py-2 ring-1 ring-[var(--border)]"
           />
         </div>
+        <ToggleSetting
+          anchorId={getSettingsControlAnchorId("illustrator-reason-toasts")}
+          label={localizeUi("settings.notifications.illustratorReasonToasts.label")}
+          checked={showIllustratorReasonToasts}
+          onChange={setShowIllustratorReasonToasts}
+          help={localizeUi("settings.notifications.illustratorReasonToasts.help")}
+        />
         <ConversationSoundSetting />
         <PushNotificationSettings />
       </SettingsSection>
@@ -2415,15 +2437,7 @@ function GeneralSettings() {
               <span className="text-xs tabular-nums text-[var(--muted-foreground)]">{streamingSpeed}</span>
               <HelpTooltip text={localizeUi("settings.help.streamingSpeed")} />
             </div>
-            <input
-              type="range"
-              min={1}
-              max={100}
-              step={1}
-              value={streamingSpeed}
-              onChange={(e) => setStreamingSpeed(Number(e.target.value))}
-              className="w-full accent-[var(--primary)]"
-            />
+            <Slider min={1} max={100} step={1} value={streamingSpeed} onChange={setStreamingSpeed} className="w-full" />
             <div className="flex justify-between text-[0.625rem] text-[var(--muted-foreground)]">
               <span>{localize("Slow")}</span>
               <span>{localize("Fast")}</span>
@@ -2567,6 +2581,45 @@ function GeneralSettings() {
             onChange={setEditMessageOnDoubleClick}
             help={localizeUi("settings.controls.doubleClickEdit.help")}
           />
+
+          <div className="flex flex-col gap-1.5">
+            <ToggleSetting
+              anchorId={getSettingsControlAnchorId("context-menus")}
+              label={localizeUi("settings.controls.contextMenus.label")}
+              checked={contextMenusEnabled}
+              onChange={setContextMenusEnabled}
+              help={localizeUi("settings.controls.contextMenus.help")}
+            />
+            <div className="flex flex-wrap items-center gap-1 px-1">
+              <button
+                type="button"
+                disabled={!contextMenusEnabled}
+                onClick={() => setContextMenuSurfaceEnabled("library", !contextMenuSurfaces.library)}
+                aria-pressed={contextMenusEnabled && contextMenuSurfaces.library}
+                className={SETTINGS_BUTTON_CLASS}
+              >
+                {localizeUi("settings.controls.contextMenus.surface.library")}
+              </button>
+              <button
+                type="button"
+                disabled={!contextMenusEnabled}
+                onClick={() => setContextMenuSurfaceEnabled("chat", !contextMenuSurfaces.chat)}
+                aria-pressed={contextMenusEnabled && contextMenuSurfaces.chat}
+                className={SETTINGS_BUTTON_CLASS}
+              >
+                {localizeUi("settings.controls.contextMenus.surface.chat")}
+              </button>
+              <button
+                type="button"
+                disabled={!contextMenusEnabled}
+                onClick={() => setContextMenuSurfaceEnabled("chatBackground", !contextMenuSurfaces.chatBackground)}
+                aria-pressed={contextMenusEnabled && contextMenuSurfaces.chatBackground}
+                className={SETTINGS_BUTTON_CLASS}
+              >
+                {localizeUi("settings.controls.contextMenus.surface.chatBackground")}
+              </button>
+            </div>
+          </div>
         </div>
 
         <ToggleSetting
@@ -2630,15 +2683,14 @@ function OverallGenerationSettings() {
               <span className="text-xs tabular-nums text-[var(--muted-foreground)]">{generatedImageWebpQuality}</span>
               <HelpTooltip text={localizeUi("settings.controls.generatedImageWebpQuality.help")} />
             </div>
-            <input
-              type="range"
+            <Slider
               min={1}
               max={100}
               step={1}
               aria-label={localizeUi("settings.controls.generatedImageWebpQuality.label")}
               value={generatedImageWebpQuality}
-              onChange={(event) => setGeneratedImageWebpQuality(Number(event.target.value))}
-              className="w-full accent-[var(--primary)]"
+              onChange={setGeneratedImageWebpQuality}
+              className="w-full"
             />
           </label>
         )}
@@ -3114,13 +3166,12 @@ function GameAssetsSettings() {
       }
       if (failed > 0) {
         const reason = uploads.find((result) => result.status === "rejected");
-        toast.error(
-          reason?.status === "rejected" && reason.reason instanceof Error
-            ? reason.reason.message
-            : localizeUi("ui.panels.gameassetssettings.value1AssetUploadValue2Failed", {
-                value1: failed,
-                value2: failed === 1 ? "" : localizeUi("ui.noodle.stageprofileview.s"),
-              }),
+        toastError(
+          reason?.status === "rejected" ? reason.reason : null,
+          localizeUi("ui.panels.gameassetssettings.value1AssetUploadValue2Failed", {
+            value1: failed,
+            value2: failed === 1 ? "" : localizeUi("ui.noodle.stageprofileview.s"),
+          }),
         );
       }
       setAssetFiles([]);
@@ -3715,26 +3766,24 @@ function AppearanceSettings() {
               {localizeUi("ui.panels.appearancesettings.resetAppearance")}
             </button>
           </div>
-          {/* ── Visual Style ── */}
+          {/* Visual Style */}
           <div className="flex min-w-0 flex-col gap-2" id={getSettingsControlAnchorId("desktop-sidebar-width")}>
             <span className="inline-flex items-center gap-1.5 text-xs font-medium">
               <label htmlFor="desktop-sidebar-width">{localizeUi("settings.appearance.sidebarWidth")}</label>
               <HelpTooltip text={localizeUi("settings.appearance.oneSidebarWidthHelp")} />
             </span>
             <span className="flex min-w-0 items-center gap-2">
-              <input
+              <Slider
                 id="desktop-sidebar-width"
-                type="range"
                 min={SHARED_SIDEBAR_WIDTH_MIN}
                 max={SHARED_SIDEBAR_WIDTH_MAX}
                 step={8}
                 value={sharedSidebarWidth}
-                onChange={(event) => {
-                  const width = Number(event.target.value);
+                onChange={(width) => {
                   setSidebarWidth(width);
                   setRightPanelWidth(width);
                 }}
-                className="min-w-0 flex-1 accent-[var(--primary)]"
+                className="min-w-0 flex-1"
               />
               <output className="shrink-0 text-xs tabular-nums">
                 {localizeUi("ui.panels.appearancesettings.value1Px", { value1: sharedSidebarWidth })}
@@ -4253,21 +4302,22 @@ function AppearanceSettings() {
               {localizeUi("ui.panels.appearancesettings.chatFontSize")}{" "}
               <HelpTooltip text={localizeUi("ui.panels.appearancesettings.adjustsTheFontSizeOfChatMessagesOnThis")} />
             </span>
-            <div className="flex items-center gap-3">
-              <input
-                type="range"
-                min={12}
-                max={72}
-                step={1}
-                value={chatFontSize}
-                onChange={(e) => setChatFontSize(Number(e.target.value))}
-                className="min-w-0 flex-1 accent-[var(--primary)]"
-              />
-              <span className="text-xs tabular-nums text-[var(--muted-foreground)] w-8 text-right">
-                {chatFontSize}
-                {localizeUi("ui.panels.appearancesettings.px")}
-              </span>
-            </div>
+            <Slider
+              min={12}
+              max={72}
+              step={1}
+              value={chatFontSize}
+              onChange={setChatFontSize}
+              className="min-w-0 flex-1"
+              rowClassName="gap-3"
+              readoutClassName="w-8"
+              readout={
+                <>
+                  {chatFontSize}
+                  {localizeUi("ui.panels.appearancesettings.px")}
+                </>
+              }
+            />
           </label>
 
           <SearchableSettingTarget controlId="chat-text-color">
@@ -4330,28 +4380,28 @@ function AppearanceSettings() {
               compact
               label={localizeUi("settings.colors.textOutline")}
               helpText={localizeUi("settings.colors.textStrokeHelp")}
-              clearLabel="Reset to default"
-              clearValue="#000000"
+              // No clear button of its own: the outline's Reset under the width slider puts back the color and the width.
+              hideClear
             />
             <label className="flex flex-col gap-1">
               <span className="text-[0.625rem] text-[var(--muted-foreground)]">
                 {localizeUi("ui.panels.appearancesettings.width")}
               </span>
-              <div className="flex items-center gap-2">
-                <input
-                  type="range"
-                  min={0}
-                  max={5}
-                  step={0.5}
-                  value={textStrokeWidth}
-                  onChange={(e) => setTextStrokeWidth(Number(e.target.value))}
-                  className="flex-1 accent-[var(--primary)]"
-                />
-                <span className="w-10 text-right text-xs tabular-nums text-[var(--muted-foreground)]">
-                  {textStrokeWidth}
-                  {localizeUi("ui.panels.appearancesettings.px")}
-                </span>
-              </div>
+              <Slider
+                min={0}
+                max={5}
+                step={0.5}
+                value={textStrokeWidth}
+                onChange={setTextStrokeWidth}
+                className="flex-1"
+                readoutClassName="w-10"
+                readout={
+                  <>
+                    {textStrokeWidth}
+                    {localizeUi("ui.panels.appearancesettings.px")}
+                  </>
+                }
+              />
             </label>
             <button
               type="button"
@@ -4446,22 +4496,20 @@ function AppearanceSettings() {
                   )}
                 />
               </span>
-              <div className="flex items-center gap-3">
-                <input
-                  type="range"
-                  min={0}
-                  max={24}
-                  step={1}
-                  value={chatBackgroundBlur}
-                  onChange={(e) => setChatBackgroundBlur(Number(e.target.value))}
-                  className="min-w-0 flex-1 accent-[var(--primary)]"
-                />
-                <span className="w-12 text-right text-xs tabular-nums text-[var(--muted-foreground)]">
-                  {chatBackgroundBlur === 0
+              <Slider
+                min={0}
+                max={24}
+                step={1}
+                value={chatBackgroundBlur}
+                onChange={setChatBackgroundBlur}
+                className="min-w-0 flex-1"
+                rowClassName="gap-3"
+                readout={
+                  chatBackgroundBlur === 0
                     ? localizeUi("ui.panels.appearancesettings.off")
-                    : localizeUi("ui.panels.appearancesettings.value1Px", { value1: chatBackgroundBlur })}
-                </span>
-              </div>
+                    : localizeUi("ui.panels.appearancesettings.value1Px", { value1: chatBackgroundBlur })
+                }
+              />
             </label>
             <div className="flex items-center gap-2">
               <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] font-medium">
@@ -4590,15 +4638,14 @@ function AppearanceSettings() {
                   {localizeUi("settings.controls.conversationBubbleWidth.label")}
                 </label>
                 <div className="flex items-center gap-2">
-                  <input
+                  <Slider
                     id="conversation-bubble-width-percent"
-                    type="range"
                     min={40}
                     max={100}
                     step={1}
                     value={conversationBubbleWidthPercent}
-                    onChange={(event) => setConversationBubbleWidthPercent(Number(event.target.value))}
-                    className="min-w-0 flex-1 accent-[var(--primary)]"
+                    onChange={setConversationBubbleWidthPercent}
+                    className="min-w-0 flex-1"
                   />
                   <output
                     htmlFor="conversation-bubble-width-percent"
@@ -4624,15 +4671,14 @@ function AppearanceSettings() {
                   {localizeUi("settings.controls.conversationMessageBoxWidth.label")}
                 </label>
                 <div className="flex items-center gap-2">
-                  <input
+                  <Slider
                     id="conversation-message-box-width-percent"
-                    type="range"
                     min={40}
                     max={100}
                     step={1}
                     value={conversationMessageBoxWidthPercent}
-                    onChange={(event) => setConversationMessageBoxWidthPercent(Number(event.target.value))}
-                    className="min-w-0 flex-1 accent-[var(--primary)]"
+                    onChange={setConversationMessageBoxWidthPercent}
+                    className="min-w-0 flex-1"
                   />
                   <output
                     htmlFor="conversation-message-box-width-percent"
@@ -4690,21 +4736,17 @@ function AppearanceSettings() {
               {localizeUi("settings.controls.conversationBackgroundImageOpacity.label")}
               <HelpTooltip text={localizeUi("settings.controls.conversationBackgroundImageOpacity.help")} />
             </span>
-            <div className="flex items-center gap-3">
-              <input
-                type="range"
-                aria-label={localizeUi("settings.controls.conversationBackgroundImageOpacity.label")}
-                min={0}
-                max={100}
-                step={5}
-                value={conversationBackgroundImageOpacity}
-                onChange={(event) => setConversationBackgroundImageOpacity(Number(event.target.value))}
-                className="min-w-0 flex-1 accent-[var(--primary)]"
-              />
-              <span className="w-12 text-right text-xs tabular-nums text-[var(--muted-foreground)]">
-                {conversationBackgroundImageOpacity}%
-              </span>
-            </div>
+            <Slider
+              aria-label={localizeUi("settings.controls.conversationBackgroundImageOpacity.label")}
+              min={0}
+              max={100}
+              step={5}
+              value={conversationBackgroundImageOpacity}
+              onChange={setConversationBackgroundImageOpacity}
+              className="min-w-0 flex-1"
+              rowClassName="gap-3"
+              readout={`${conversationBackgroundImageOpacity}%`}
+            />
           </label>
           <SearchableSettingTarget
             controlId="conversation-gradient"
@@ -4823,15 +4865,14 @@ function AppearanceSettings() {
                   {localizeUi("settings.controls.roleplayChatWidth.label")}
                 </label>
                 <div className="flex items-center gap-2">
-                  <input
+                  <Slider
                     id="roleplay-chat-width-percent"
-                    type="range"
                     min={40}
                     max={100}
                     step={1}
                     value={roleplayChatWidthPercent}
-                    onChange={(event) => setRoleplayChatWidthPercent(Number(event.target.value))}
-                    className="min-w-0 flex-1 accent-[var(--primary)]"
+                    onChange={setRoleplayChatWidthPercent}
+                    className="min-w-0 flex-1"
                   />
                   <output
                     htmlFor="roleplay-chat-width-percent"
@@ -4875,15 +4916,14 @@ function AppearanceSettings() {
               {localizeUi("settings.roleplayVn.autoPlayDelay")}{" "}
               {localizeUi("settings.units.secondsShort", { value: roleplayVnAutoPlayDelay / 1000 })}
             </span>
-            <input
-              type="range"
+            <Slider
               min={200}
               max={10000}
               step={100}
               value={roleplayVnAutoPlayDelay}
               disabled={!roleplayVnAutoPlay}
-              onChange={(event) => setRoleplayVnAutoPlayDelay(Number(event.target.value))}
-              className="w-full accent-[var(--primary)] disabled:cursor-not-allowed disabled:opacity-50"
+              onChange={setRoleplayVnAutoPlayDelay}
+              className="w-full disabled:cursor-not-allowed disabled:opacity-50"
             />
           </label>
           <div className="grid gap-3 rounded-lg border border-[var(--border)] p-3 sm:grid-cols-2">
@@ -4893,14 +4933,13 @@ function AppearanceSettings() {
             >
               <span>{localizeUi("ui.panels.appearancesettings.dialoguePortraitScale")}</span>
               <div className="flex min-h-11 items-center gap-2">
-                <input
-                  type="range"
+                <Slider
                   min={0.75}
                   max={1.75}
                   step={0.05}
                   value={roleplayVnPortraitScale}
-                  onChange={(event) => setRoleplayVnPortraitScale(Number(event.target.value))}
-                  className="min-w-0 flex-1 accent-[var(--primary)]"
+                  onChange={setRoleplayVnPortraitScale}
+                  className="min-w-0 flex-1"
                 />
                 <span className="w-10 text-right tabular-nums">{Math.round(roleplayVnPortraitScale * 100)}%</span>
               </div>
@@ -4911,14 +4950,13 @@ function AppearanceSettings() {
             >
               <span>{localizeUi("ui.panels.appearancesettings.fullBodySpriteScale")}</span>
               <div className="flex min-h-11 items-center gap-2">
-                <input
-                  type="range"
+                <Slider
                   min={0.75}
                   max={2.75}
                   step={0.05}
                   value={roleplayVnSpriteScale}
-                  onChange={(event) => setRoleplayVnSpriteScale(Number(event.target.value))}
-                  className="min-w-0 flex-1 accent-[var(--primary)]"
+                  onChange={setRoleplayVnSpriteScale}
+                  className="min-w-0 flex-1"
                 />
                 <span className="w-10 text-right tabular-nums">{Math.round(roleplayVnSpriteScale * 100)}%</span>
               </div>
@@ -4931,20 +4969,17 @@ function AppearanceSettings() {
             <span className="text-[0.6875rem] font-medium">
               {localizeUi("ui.panels.appearancesettings.roleplayMessagesBackgroundOpacity")}
             </span>
-            <div className="flex items-center gap-3">
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={chatFontOpacity}
-                onChange={(e) => setChatFontOpacity(Number(e.target.value))}
-                className="flex-1 accent-[var(--primary)]"
-              />
-              <span className="text-xs tabular-nums text-[var(--muted-foreground)] w-8 text-right">
-                {chatFontOpacity}%
-              </span>
-            </div>
+            <Slider
+              min={0}
+              max={100}
+              step={5}
+              value={chatFontOpacity}
+              onChange={setChatFontOpacity}
+              className="flex-1"
+              rowClassName="gap-3"
+              readoutClassName="w-8"
+              readout={`${chatFontOpacity}%`}
+            />
             <button
               type="button"
               onClick={() => setChatFontOpacity(90)}
@@ -5120,20 +5155,15 @@ function AppearanceSettings() {
                     <span className="text-[0.6875rem] font-medium text-[var(--foreground)]">
                       {localizeUi("ui.panels.appearancesettings.messageAvatarScale")}
                     </span>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="range"
-                        min={0.75}
-                        max={2.5}
-                        step={0.05}
-                        value={roleplayAvatarScale}
-                        onChange={(e) => setRoleplayAvatarScale(Number(e.target.value))}
-                        className="min-w-0 flex-1 accent-[var(--primary)]"
-                      />
-                      <span className="w-12 text-right text-xs tabular-nums text-[var(--muted-foreground)]">
-                        {Math.round(roleplayAvatarScale * 100)}%
-                      </span>
-                    </div>
+                    <Slider
+                      min={0.75}
+                      max={2.5}
+                      step={0.05}
+                      value={roleplayAvatarScale}
+                      onChange={setRoleplayAvatarScale}
+                      className="min-w-0 flex-1"
+                      readout={`${Math.round(roleplayAvatarScale * 100)}%`}
+                    />
                   </label>
                   <div
                     id={getSettingsControlAnchorId("roleplay-sprite-scale")}
@@ -5145,21 +5175,16 @@ function AppearanceSettings() {
                       </label>
                       <HelpTooltip text={localizeUi("settings.controls.defaultSpriteScale.help")} />
                     </span>
-                    <div className="flex items-center gap-2">
-                      <input
-                        id="roleplay-sprite-scale"
-                        type="range"
-                        min={0.5}
-                        max={1.75}
-                        step={0.05}
-                        value={roleplaySpriteScale}
-                        onChange={(e) => setRoleplaySpriteScale(Number(e.target.value))}
-                        className="min-w-0 flex-1 accent-[var(--primary)]"
-                      />
-                      <span className="w-12 text-right text-xs tabular-nums text-[var(--muted-foreground)]">
-                        {Math.round(roleplaySpriteScale * 100)}%
-                      </span>
-                    </div>
+                    <Slider
+                      id="roleplay-sprite-scale"
+                      min={0.5}
+                      max={1.75}
+                      step={0.05}
+                      value={roleplaySpriteScale}
+                      onChange={setRoleplaySpriteScale}
+                      className="min-w-0 flex-1"
+                      readout={`${Math.round(roleplaySpriteScale * 100)}%`}
+                    />
                   </div>
                 </div>
               </div>
@@ -5207,20 +5232,15 @@ function AppearanceSettings() {
                     <span className="text-[0.6875rem] font-medium text-[var(--foreground)]">
                       {localizeUi("ui.panels.appearancesettings.dialoguePortraitScale")}
                     </span>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="range"
-                        min={0.75}
-                        max={1.75}
-                        step={0.05}
-                        value={gameAvatarScale}
-                        onChange={(e) => setGameAvatarScale(Number(e.target.value))}
-                        className="min-w-0 flex-1 accent-[var(--primary)]"
-                      />
-                      <span className="w-12 text-right text-xs tabular-nums text-[var(--muted-foreground)]">
-                        {Math.round(gameAvatarScale * 100)}%
-                      </span>
-                    </div>
+                    <Slider
+                      min={0.75}
+                      max={1.75}
+                      step={0.05}
+                      value={gameAvatarScale}
+                      onChange={setGameAvatarScale}
+                      className="min-w-0 flex-1"
+                      readout={`${Math.round(gameAvatarScale * 100)}%`}
+                    />
                   </label>
                   <label
                     id={getSettingsControlAnchorId("game-full-body-sprite-scale")}
@@ -5229,20 +5249,15 @@ function AppearanceSettings() {
                     <span className="text-[0.6875rem] font-medium text-[var(--foreground)]">
                       {localizeUi("ui.panels.appearancesettings.fullBodySpriteScale")}
                     </span>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="range"
-                        min={0.75}
-                        max={2.75}
-                        step={0.05}
-                        value={gameFullBodySpriteScale}
-                        onChange={(e) => setGameFullBodySpriteScale(Number(e.target.value))}
-                        className="min-w-0 flex-1 accent-[var(--primary)]"
-                      />
-                      <span className="w-12 text-right text-xs tabular-nums text-[var(--muted-foreground)]">
-                        {Math.round(gameFullBodySpriteScale * 100)}%
-                      </span>
-                    </div>
+                    <Slider
+                      min={0.75}
+                      max={2.75}
+                      step={0.05}
+                      value={gameFullBodySpriteScale}
+                      onChange={setGameFullBodySpriteScale}
+                      className="min-w-0 flex-1"
+                      readout={`${Math.round(gameFullBodySpriteScale * 100)}%`}
+                    />
                   </label>
                 </div>
               </div>
@@ -5302,15 +5317,7 @@ function AppearanceSettings() {
                 <span className="text-xs tabular-nums text-[var(--muted-foreground)]">{gameTextSpeed}</span>
                 <HelpTooltip text={localizeUi("settings.help.gameNarrationSpeed")} />
               </div>
-              <input
-                type="range"
-                min={1}
-                max={100}
-                step={1}
-                value={gameTextSpeed}
-                onChange={(e) => setGameTextSpeed(Number(e.target.value))}
-                className="w-full accent-[var(--primary)]"
-              />
+              <Slider min={1} max={100} step={1} value={gameTextSpeed} onChange={setGameTextSpeed} className="w-full" />
               <div className="flex justify-between text-[0.625rem] text-[var(--muted-foreground)]">
                 <span>{localize("Slow")}</span>
                 <span>{localize("Fast")}</span>
@@ -5334,14 +5341,13 @@ function AppearanceSettings() {
               </span>
               <HelpTooltip text={localizeUi("settings.help.gameAutoPlaySegmentDelay")} />
             </div>
-            <input
-              type="range"
+            <Slider
               min={200}
               max={5000}
               step={100}
               value={gameAutoPlayDelay}
-              onChange={(e) => setGameAutoPlayDelay(Number(e.target.value))}
-              className="w-full accent-[var(--primary)]"
+              onChange={setGameAutoPlayDelay}
+              className="w-full"
             />
             <div className="flex justify-between text-[0.625rem] text-[var(--muted-foreground)]">
               <span>{localizeUi("settings.common.short")}</span>
@@ -5406,7 +5412,6 @@ function ThemesSettings() {
   const activeCustomTheme = syncedThemes.find((theme) => theme.isActive) ?? null;
   const isSavingTheme = createTheme.isPending || updateTheme.isPending || setActiveTheme.isPending;
 
-  // Editor state
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null); // null = creating new
   const [themeName, setThemeName] = useState("");
@@ -5586,7 +5591,7 @@ function ThemesSettings() {
       );
     }
   };
-  // ── CSS Editor View ──
+  // CSS Editor View
   if (editorOpen) {
     return (
       <SettingsTopic sectionId="theme-library" className="flex flex-col gap-3">
@@ -5710,7 +5715,7 @@ function ThemesSettings() {
     );
   }
 
-  // ── Theme List View ──
+  // Theme List View
   return (
     <SettingsSection
       title={localizeUi("settings.sections.themeLibrary.title")}
@@ -5726,7 +5731,7 @@ function ThemesSettings() {
           <button
             type="button"
             onClick={() => {
-              triggerFilePicker({
+              pickFiles({
                 accept: ".css,.json",
                 onSelect: (files) => {
                   const file = files[0];
@@ -5979,48 +5984,6 @@ function parseThemeJsonWithControlCharFallback(text: string) {
       throw parseErr;
     }
   }
-}
-
-function triggerFilePicker(options: {
-  accept?: string;
-  multiple?: boolean;
-  webkitdirectory?: boolean;
-  onSelect: (files: FileList) => void;
-}) {
-  // Clean up any previously created/leaked inputs before spawning a new one.
-  const existing = document.querySelectorAll(".marinara-programmatic-picker");
-  existing.forEach((el) => el.parentNode?.removeChild(el));
-
-  const el = document.createElement("input");
-  el.type = "file";
-  el.className = "marinara-programmatic-picker";
-  el.style.position = "fixed";
-  el.style.top = "10px";
-  el.style.left = "10px";
-  el.style.zIndex = "99999";
-  el.style.opacity = "0";
-  if (options.accept) el.accept = options.accept;
-  if (options.multiple) el.multiple = true;
-  if (options.webkitdirectory) {
-    el.setAttribute("webkitdirectory", "");
-  }
-
-  el.addEventListener("change", (e) => {
-    const files = (e.target as HTMLInputElement).files;
-    if (files && files.length > 0) {
-      try {
-        options.onSelect(files);
-      } catch (err) {
-        console.error("[triggerFilePicker] Error in onSelect callback:", err);
-      }
-    }
-    if (el.parentNode === document.body) {
-      document.body.removeChild(el);
-    }
-  });
-
-  document.body.appendChild(el);
-  el.click();
 }
 
 type ProfileImportStats = {
@@ -6979,7 +6942,7 @@ function BackupRestoreSettings() {
       );
       if (saveStatus === "saved") toast.success(localizeUi(profileExportSuccessKeys[format]));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : localizeUi("ui.panels.advancedsettings.failedToExportProfile"));
+      toastError(err, localizeUi("ui.panels.advancedsettings.failedToExportProfile"));
     } finally {
       setExportingProfile(false);
     }
@@ -7022,7 +6985,7 @@ function BackupRestoreSettings() {
       toast.success(localizeUi("ui.panels.advancedsettings.backupDownloadStarted"));
       qc.invalidateQueries({ queryKey: ["backups"] });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : localizeUi("ui.panels.advancedsettings.failedToCreateBackup"));
+      toastError(err, localizeUi("ui.panels.advancedsettings.failedToCreateBackup"));
     } finally {
       setCreatingBackup(false);
     }
@@ -7054,11 +7017,7 @@ function BackupRestoreSettings() {
       toast.success(localizeUi("ui.panels.advancedsettings.automaticBackupSettingsSaved"));
     },
     onError: (error) => {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : localizeUi("ui.panels.advancedsettings.failedToSaveAutomaticBackupSettings"),
-      );
+      toastError(error, localizeUi("ui.panels.advancedsettings.failedToSaveAutomaticBackupSettings"));
     },
   });
   const updateAutomaticBackup = (
@@ -7451,7 +7410,7 @@ function AdvancedSettings() {
       await forceRefreshSpa();
     } catch (err) {
       setRefreshingSpa(false);
-      toast.error(err instanceof Error ? err.message : localizeUi("ui.panels.advancedsettings.failedToRefreshTheApp"));
+      toastError(err, localizeUi("ui.panels.advancedsettings.failedToRefreshTheApp"));
     }
   };
 
@@ -7796,7 +7755,7 @@ function AdvancedSettings() {
       >
         <div className="flex flex-col gap-2">
           <div className="flex min-w-0 flex-col gap-2">
-            <div className="text-xs font-semibold">{localizeUi("settings.sections.adminAccess.title")}</div>
+            <AdminAccessHeading />
             <input
               type="password"
               value={adminSecret}

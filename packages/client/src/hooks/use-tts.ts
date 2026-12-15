@@ -1,6 +1,3 @@
-// ──────────────────────────────────────────────
-// Hook: TTS Config & Voices
-// ──────────────────────────────────────────────
 import { useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api-client";
@@ -27,7 +24,7 @@ const KEYS = {
     ["tts", "models", source, baseUrl, connectionId] as const,
 };
 
-// ── Config ───────────────────────────────────────
+// Config
 
 export function useTTSConfig() {
   return useQuery({
@@ -171,7 +168,21 @@ export function useUpdateTTSVoiceMode() {
   });
 }
 
-// ── Voices ───────────────────────────────────────
+/**
+ * Whether the voice server the user hosts answers (PocketTTS, a Kokoro on this computer): `null` for built-in and
+ * cloud voices. Keyed by the config's address, so a new address asks again.
+ */
+export function useLocalVoiceReachable(source: TTSSource | undefined, baseUrl: string | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: ["tts", "reachable", source ?? "", baseUrl ?? ""] as const,
+    queryFn: ({ signal }) => api.get<{ reachable: boolean | null }>("/tts/reachable", { signal }),
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+// Voices
 
 function ttsCatalogPath(catalog: "voices" | "models", connectionId: string) {
   return `/tts/${catalog}${connectionId ? `?connectionId=${encodeURIComponent(connectionId)}` : ""}`;
@@ -209,6 +220,6 @@ export function useTTSModels(source: TTSSource, baseUrl: string, enabled: boolea
   });
 }
 
-// ── Speak (fire-and-forget mutation used by tts-service) ─────────────────
+// Speak (fire-and-forget mutation used by tts-service)
 
 export { TTS_API_KEY_MASK };

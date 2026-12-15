@@ -1,6 +1,4 @@
-// ──────────────────────────────────────────────
 // Sets globalThis.__MARINARA_HOST__ before any agent package client loads
-// ──────────────────────────────────────────────
 // Package clients use the Engine's own stores, services and libraries from this namespace instead of bundling copies
 // that keep their own state (docs/development/optional-agent-packages.md, "Host client namespace"). The shape is
 // marinara-host-contract.ts. The package loader (use-capability-packages.ts) loads this module with import() before
@@ -34,6 +32,7 @@ import { LorebookListField, LorebookPickerField, LorebookPickerWindow } from "..
 import { PickerField, PickerListField, PickerListWindow } from "../components/ui/PickerField";
 import { FloatingWindow } from "../components/ui/FloatingWindow";
 import { HelpTooltip } from "../components/ui/HelpTooltip";
+import { ContextMenu } from "../components/ui/ContextMenu";
 import { showConfirmDialog } from "./app-dialogs";
 import { useAgentStore } from "../stores/agent.store";
 import { useRollingBackfillStore } from "../stores/backfill.store";
@@ -141,6 +140,7 @@ function defineMarinaraHost(): MarinaraHostV1 {
       PickerListWindow,
       FloatingWindow,
       HelpTooltip,
+      ContextMenu,
       showConfirmDialog,
     }),
     data: Object.freeze({ emojiCatalog }),

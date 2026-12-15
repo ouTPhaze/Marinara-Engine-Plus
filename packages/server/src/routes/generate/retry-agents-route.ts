@@ -4,7 +4,6 @@ import { applyChatModelOverride, readChatModelOverride } from "../../services/ge
 import { configuredPersonaPools } from "../../services/agents/persona-stat-bars.js";
 import type { FastifyInstance } from "fastify";
 import type { ConversationPresenceSkips } from "./conversation-presence-runtime.js";
-import { randomUUID } from "node:crypto";
 import { logger, logDebugOverride } from "../../lib/logger.js";
 import {
   activeWardrobeReferenceImages,
@@ -48,6 +47,11 @@ import {
   buildChatImageGenerationRecord,
   parseManagedGenerationParameterDefinitions,
   removeCopiedPromptGuidance,
+  normalizeMusicPlayerSource,
+  musicPackageSourceId,
+  isPackageMusicProvider,
+  isBuiltInMusicPlayerSource,
+  type MusicPlayerSource,
 } from "@marinara-engine/shared";
 import {
   resolveAgentConnectionParameters,
@@ -56,6 +60,7 @@ import {
 } from "../../services/generation/agent-generation-parameters.js";
 import { listCharacterSprites } from "../../services/game/sprite.service.js";
 import { DATA_DIR } from "../../utils/data-dir.js";
+import { dataPath } from "../../platform/data-layout.js";
 import {
   AGENT_PHASE_MAX_CONCURRENT_GROUPS,
   getAgentBatchLane,
@@ -86,9 +91,7 @@ import type { BaseLLMProvider } from "../../services/llm/base-provider.js";
 import { getLocalSidecarProvider, LOCAL_SIDECAR_MODEL } from "../../services/llm/local-sidecar.js";
 import { createLLMProvider } from "../../services/llm/provider-registry.js";
 import { withConnectionFallbackProvider } from "../../services/llm/connection-fallback-provider.js";
-import { sidecarModelService } from "../../services/sidecar/sidecar-model.service.js";
-import { sidecarProcessService } from "../../services/sidecar/sidecar-process.service.js";
-import { utilitySidecarService } from "../../services/utility-sidecar/utility-sidecar.service.js";
+import { localModels } from "../../services/sidecar/local-models.js";
 import { buildUtilitySidecarEntry } from "../../services/utility-sidecar/utility-sidecar.provider.js";
 import {
   DECISION_PROMPT_QUESTION_LIMIT_SETTINGS_KEY,
@@ -109,6 +112,7 @@ import {
 } from "../../services/prompt/index.js";
 import { cardPromptText } from "../../services/prompt/card-text.js";
 import { getAssetManifest } from "../../services/game/asset-manifest.service.js";
+import { readBackgroundMeta } from "../../services/background-library-meta.js";
 import { createAgentsStorage } from "../../services/storage/agents.storage.js";
 import { loadPriorBeholderState } from "../../services/agents/beholder-state.js";
 import { getCustomAgentImportPolicy } from "../../services/agents/custom-agent-import-policy.service.js";
@@ -161,7 +165,10 @@ import {
   omitCharacterTrackerFieldsFromAgentContext,
   resolveLivePromptPools,
 } from "../../services/agents/agent-tracker-context.js";
-import { buildDirectorSecretPlotAgent } from "../../services/generation/director-secret-plot-runtime.js";
+import {
+  buildDirectorSecretPlotAgent,
+  buildSecretPlotStateFromMemory,
+} from "../../services/generation/director-secret-plot-runtime.js";
 import {
   appendTrackerLorebookBatchContextKey,
   applyTrackerLorebookContextPolicy,
@@ -325,7 +332,6 @@ import {
   buildDefaultAgentConnectionWarning,
   buildLocalSidecarUnavailableWarning,
   isLocalSidecarConnectionId,
-  resolveAgentConnectionId,
   type AgentConnectionWarning,
 } from "./agent-connection-guards.js";
 import {
@@ -387,6 +393,7 @@ import { resolveCustomWritableLorebookIds } from "../../services/generation/agen
 import {
   getAgentFallbackPrompt,
   musicAgentUsesSource,
+  resolveAgentConnectionRequest,
   resolveAgentsDefaultConnectionId,
   resolveEffectiveAgentSettings,
 } from "../../services/generation/agent-resolution.js";
@@ -417,6 +424,7 @@ import {
 } from "../../services/generation/spotify-agent-runtime.js";
 import { readPersonaFields } from "@marinara-engine/shared";
 import { pickFromRandomPool } from "../../services/connections/random-pool.js";
+import { parseJsonRecord } from "../../utils/large-json.js";
 
 /** A persona card row read as its fields (null when missing). */
 const personaFieldsOrNull = <T extends Parameters<typeof readPersonaFields>[0]>(row: T | null) =>
@@ -659,44 +667,6 @@ function parseJsonIfString<T>(value: T | string): T {
   return (typeof value === "string" ? JSON.parse(value) : value) as T;
 }
 
-function parseSettingsRecord(value: unknown): Record<string, unknown> {
-  if (!value) return {};
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
-    }
-  }
-  return typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
-
-function normalizeSecretPlotArc(raw: unknown): Record<string, unknown> | null {
-  if (raw == null) return null;
-  if (typeof raw === "string") {
-    const description = raw.trim();
-    return description ? { description, completed: false } : null;
-  }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const arc = raw as Record<string, unknown>;
-  const description = typeof arc.description === "string" ? arc.description.trim() : "";
-  const protagonistArc = typeof arc.protagonistArc === "string" ? arc.protagonistArc.trim() : "";
-  const characterArc = typeof arc.characterArc === "string" ? arc.characterArc.trim() : "";
-  const normalized: Record<string, unknown> = {
-    ...(description ? { description } : {}),
-    ...(protagonistArc ? { protagonistArc } : {}),
-    ...(characterArc ? { characterArc } : {}),
-    completed: arc.completed === true,
-  };
-  return Object.keys(normalized).length > 1 || normalized.completed === true ? normalized : null;
-}
-
-function buildSecretPlotStateFromMemory(memory: Record<string, unknown>): Record<string, unknown> {
-  const arc = normalizeSecretPlotArc(memory.overarchingArc);
-  return arc ? { overarchingArc: arc } : {};
-}
-
 function normalizeWrapFormat(value: unknown): WrapFormat {
   return value === "markdown" || value === "none" || value === "xml" ? value : "xml";
 }
@@ -750,7 +720,7 @@ async function resolveRetryAgentWrapFormat(args: {
 
 function getGameImageStylePrompt(chat: any, chatMeta: Record<string, unknown>): string {
   if (((chat as any).mode ?? "conversation") !== "game") return "";
-  const setupConfig = parseSettingsRecord(chatMeta.gameSetupConfig);
+  const setupConfig = parseJsonRecord(chatMeta.gameSetupConfig);
   return resolveGameSetupArtStylePrompt(setupConfig);
 }
 
@@ -1058,10 +1028,18 @@ async function resolvePersonaContext(
   };
 }
 
+function musicPlayerSourceFromMusicSettings(settings: Record<string, unknown>): MusicPlayerSource {
+  const raw = settings.musicPlayerSource ?? settings.musicProvider;
+  if (isBuiltInMusicPlayerSource(raw)) return raw;
+  const packageId = musicPackageSourceId(raw);
+  if (packageId) return `package:${packageId}`;
+  return isPackageMusicProvider(raw) ? `package:${raw}` : "spotify";
+}
+
 export function resolveRetryAgentContextPolicy(resolvedAgents: readonly ResolvedAgent[]): {
   contextSize: number;
   customAgentVectorAccessEnabled: boolean;
-  musicPlayerSource: "spotify" | "youtube" | "custom" | null;
+  musicPlayerSource: MusicPlayerSource | null;
 } {
   const contextSize =
     resolvedAgents.length > 0
@@ -1077,7 +1055,7 @@ export function resolveRetryAgentContextPolicy(resolvedAgents: readonly Resolved
       ? "youtube"
       : musicAgentUsesSource(musicSettings, "custom")
         ? "custom"
-        : "spotify"
+        : musicPlayerSourceFromMusicSettings(musicSettings)
     : null;
   return { contextSize, customAgentVectorAccessEnabled, musicPlayerSource };
 }
@@ -1889,26 +1867,18 @@ async function buildRetryAgentContext(args: {
     )
   ) {
     try {
-      const { readdirSync, readFileSync, existsSync } = await import("node:fs");
-      const { join, extname } = await import("node:path");
+      const { readdirSync, existsSync } = await import("node:fs");
+      const { extname } = await import("node:path");
       const availableBackgrounds: Array<{
         filename: string;
         tags: string[];
         source?: "user" | "game_asset";
       }> = [];
-      const bgDir = join(DATA_DIR, "backgrounds");
+      const bgDir = dataPath(DATA_DIR, "backgrounds");
       if (existsSync(bgDir)) {
         const exts = new Set([".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif"]);
         const files = readdirSync(bgDir).filter((f: string) => exts.has(extname(f).toLowerCase()));
-        let meta: Record<string, { tags: string[] }> = {};
-        const metaPath = join(bgDir, "meta.json");
-        if (existsSync(metaPath)) {
-          try {
-            meta = JSON.parse(readFileSync(metaPath, "utf-8"));
-          } catch {
-            /* */
-          }
-        }
+        const meta = readBackgroundMeta(bgDir);
         availableBackgrounds.push(
           ...files.map((f: string) => ({
             filename: f,
@@ -1994,16 +1964,27 @@ async function buildRetryAgentContext(args: {
     };
   }
 
-  if (contextPolicy.musicPlayerSource === "custom") {
+  const packageMusicSourceId = musicPackageSourceId(contextPolicy.musicPlayerSource);
+  if (contextPolicy.musicPlayerSource === "custom" || packageMusicSourceId) {
     const mode = ((chat as any).mode ?? "conversation") as string;
+    const providerName = packageMusicSourceId
+      ? packageMusicSourceId
+          .split(/[-_]/)
+          .filter(Boolean)
+          .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+          .join(" ")
+      : "Custom";
     agentContext.memory._customMusicDjConstraints = {
       manualRetry: true,
       forceFreshPick: true,
       mode,
-      retryNote:
-        mode === "game"
-          ? "This is a manual Music DJ Custom retry from game mode. Pick a fresh fitting local track path now with action 'play'; do not keep the current track merely because it still fits."
-          : "This is a manual Music DJ Custom retry. Pick a fresh fitting local track path now with action 'play'.",
+      retryNote: packageMusicSourceId
+        ? mode === "game"
+          ? `This is a manual Music DJ ${providerName} retry from game mode. Pick a fresh fitting music intent now with action 'play'; do not keep the current choice merely because it still fits.`
+          : `This is a manual Music DJ ${providerName} retry. Pick a fresh fitting music intent now with action 'play'.`
+        : mode === "game"
+          ? `This is a manual Music DJ ${providerName} retry from game mode. Pick a fresh fitting local track path now with action 'play'; do not keep the current track merely because it still fits.`
+          : `This is a manual Music DJ ${providerName} retry. Pick a fresh fitting local track path now with action 'play'.`,
     };
   }
 
@@ -2110,36 +2091,6 @@ async function persistRetryMacroVariables(
   signal.throwIfAborted();
 }
 
-function readTrimmedRetryString(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-function resolveRetryAgentConnectionRequest(args: {
-  agentType: string;
-  configuredConnectionId: string | null | undefined;
-  defaultAgentConnectionId: string | null | undefined;
-  chatMeta: Record<string, unknown>;
-  localSidecarAvailable: boolean;
-}): string | null | "skip-local-sidecar" {
-  if (args.agentType !== "illustrator") {
-    return resolveAgentConnectionId({
-      requestedConnectionId: args.configuredConnectionId,
-      defaultAgentConnectionId: args.defaultAgentConnectionId,
-      localSidecarAvailable: args.localSidecarAvailable,
-    });
-  }
-
-  const promptConnectionId = readTrimmedRetryString(args.chatMeta.illustratorPromptConnectionId);
-  const configuredConnectionId = readTrimmedRetryString(args.configuredConnectionId);
-  const requestedConnectionId = promptConnectionId ?? configuredConnectionId;
-
-  return resolveAgentConnectionId({
-    requestedConnectionId,
-    defaultAgentConnectionId: promptConnectionId ? null : configuredConnectionId ? args.defaultAgentConnectionId : null,
-    localSidecarAvailable: args.localSidecarAvailable,
-  });
-}
-
 /** Exported for the agent-connection-parameters regression. */
 export async function resolveRetryAgents(args: {
   agentTypes: string[];
@@ -2148,7 +2099,7 @@ export async function resolveRetryAgents(args: {
   conns: ReturnType<typeof createConnectionsStorage>;
   agentsStore: ReturnType<typeof createAgentsStorage>;
   agentPromptTemplateIds?: unknown;
-  activeMusicPlayerSource?: "spotify" | "youtube" | "custom" | null;
+  activeMusicPlayerSource?: MusicPlayerSource | null;
   allowExternalAgentImports: boolean;
   managedParameterDefinitions?: ManagedGenerationParameterDefinition[];
   onFallback?: GenerationFallbackNotifier;
@@ -2216,7 +2167,7 @@ export async function resolveRetryAgents(args: {
       !isRetiredBuiltInAgentId(agent.id),
   );
 
-  const setupConfig = parseSettingsRecord(chatMeta.gameSetupConfig);
+  const setupConfig = parseJsonRecord(chatMeta.gameSetupConfig);
   const gameSceneConnectionId =
     typeof chatMeta.gameSceneConnectionId === "string" ? chatMeta.gameSceneConnectionId.trim() : "";
   const setupSceneConnectionId =
@@ -2361,11 +2312,11 @@ export async function resolveRetryAgents(args: {
   const utilitySidecarAgents: string[] = [];
   // Explicit per-agent sidecar selection is valid independently of the global
   // tracker default; the provider starts the configured model on demand.
-  const localSidecarAvailableForTrackers = sidecarModelService.getConfiguredModelRef() !== null;
+  const localSidecarAvailableForTrackers = localModels.chat.getConfiguredModelRef() !== null;
   // Mirrors resolveAgentPipelineAgents: retries must honor the same agents
   // default as first runs, or a retried agent silently changes backend (#5539).
   const defaultAgentConnectionId = resolveAgentsDefaultConnectionId({
-    useLocalSidecarAsAgentsDefault: sidecarModelService.getConfig().useAsAgentsDefault,
+    useLocalSidecarAsAgentsDefault: localModels.chat.getConfig().useAsAgentsDefault,
     localSidecarAvailable: localSidecarAvailableForTrackers,
     rowDefaultConnectionId: (defaultAgentConn?.id as string | undefined) ?? null,
   });
@@ -2407,11 +2358,11 @@ export async function resolveRetryAgents(args: {
           provider: wrapRetryAgentProvider(primaryProvider, connectionId),
           model: LOCAL_SIDECAR_MODEL,
           customParameters: {},
-          temperature: sidecarModelService.getConfig().temperature,
+          temperature: localModels.chat.getConfig().temperature,
           enabledParameters: { temperature: true },
           suppressModelParameters: false,
           maxOutputTokens: null,
-          maxParallelJobs: sidecarProcessService.getEffectiveParallelJobs(),
+          maxParallelJobs: localModels.chatServer.getEffectiveParallelJobs(),
           enableCaching: false,
           anthropicExtendedCacheTtl: false,
           cachingAtDepth: 5,
@@ -2470,17 +2421,17 @@ export async function resolveRetryAgents(args: {
     : null;
 
   for (const cfg of enabledConfigs) {
-    const effectiveConnectionId = resolveRetryAgentConnectionRequest({
+    const effectiveConnectionId = resolveAgentConnectionRequest({
       agentType: cfg.type as string,
       configuredConnectionId: cfg.connectionId as string | null,
       defaultAgentConnectionId,
-      chatMeta,
+      chatMetadata: chatMeta,
       localSidecarAvailable: localSidecarAvailableForTrackers,
     });
 
     // The utility slot outranks this skip: if it serves this agent it can answer even
     // though the main sidecar — the connection the agent asked for — is unavailable.
-    if (effectiveConnectionId === "skip-local-sidecar" && !utilitySidecarService.servesAgent(cfg.type as string)) {
+    if (effectiveConnectionId === "skip-local-sidecar" && !localModels.utility.servesAgent(cfg.type as string)) {
       skippedLocalSidecarAgents.push(cfg.name ?? cfg.type);
       logger.warn(
         "[retry-agents] Skipping agent %s because Local Model was requested but the sidecar is unavailable",
@@ -2508,7 +2459,7 @@ export async function resolveRetryAgents(args: {
     if (
       defaultAgentConn &&
       effectiveConnectionId === defaultAgentConn.id &&
-      !utilitySidecarService.servesAgent(cfg.type as string)
+      !localModels.utility.servesAgent(cfg.type as string)
     ) {
       defaultAgentConnectionAgents.push(cfg.name ?? cfg.type);
     }
@@ -2565,15 +2516,15 @@ export async function resolveRetryAgents(args: {
   const warnings: AgentConnectionWarning[] = [];
 
   for (const builtIn of builtInFallbackConfigs) {
-    const builtInConnectionId = resolveRetryAgentConnectionRequest({
+    const builtInConnectionId = resolveAgentConnectionRequest({
       agentType: builtIn.id,
       configuredConnectionId: null,
       defaultAgentConnectionId,
-      chatMeta,
+      chatMetadata: chatMeta,
       localSidecarAvailable: localSidecarAvailableForTrackers,
     });
 
-    if (builtInConnectionId === "skip-local-sidecar" && !utilitySidecarService.servesAgent(builtIn.id)) {
+    if (builtInConnectionId === "skip-local-sidecar" && !localModels.utility.servesAgent(builtIn.id)) {
       skippedLocalSidecarAgents.push(builtIn.name);
       logger.warn(
         "[retry-agents] Skipping built-in agent %s because Local Model was requested but the sidecar is unavailable",
@@ -2598,11 +2549,7 @@ export async function resolveRetryAgents(args: {
       );
       continue;
     }
-    if (
-      defaultAgentConn &&
-      builtInConnectionId === defaultAgentConn.id &&
-      !utilitySidecarService.servesAgent(builtIn.id)
-    )
+    if (defaultAgentConn && builtInConnectionId === defaultAgentConn.id && !localModels.utility.servesAgent(builtIn.id))
       defaultAgentConnectionAgents.push(builtIn.name);
 
     const settings = resolveEffectiveAgentSettings({
@@ -3027,7 +2974,7 @@ async function resolveRetryImagePromptContext(args: {
 }
 
 /** What a retried text rewrite does to `currentText`. The rewrite chain and the apply step must agree.
- *  `engineScenes` is set for a game reply: the scenes it shows as written (worldgen W10). */
+ *  `engineScenes` is set for a game reply: the scenes it shows as written. */
 function readRetryTextRewrite(
   result: AgentResult,
   currentText: string | null | undefined,
@@ -3044,7 +2991,7 @@ function readRetryTextRewrite(
     editNeededValue === false ? false : strictEditNeeded ? explicitlyRequestsTextRewrite(editNeededValue) : true;
   const droppedProtectedMarkup =
     (strictEditNeeded && textRewriteDropsProtectedMarkup(currentText, editedText)) ||
-    // A game reply keeps what the Engine wrote into it (worldgen W10), as a rewrite after a turn does.
+    // A game reply keeps what the Engine wrote into it, as a rewrite after a turn does.
     (engineScenes !== null && textRewriteChangesEngineText(currentText, editedText, engineScenes));
   const changedMessage =
     rewriteAllowed && !droppedProtectedMarkup && editedText.trim().length > 0 && editedText !== currentText;
@@ -3857,7 +3804,7 @@ async function applyRetryResultEffects(args: {
     signal,
     onStatus: onLorebookEffectStatus,
   };
-  // A game reply's scenes shown as written (worldgen W10), which no rewrite may change.
+  // A game reply's scenes shown as written, which no rewrite may change.
   const engineScenes =
     chat?.mode === "game"
       ? storyScenesOf(retryMessageId ? (await chats.getMessage(retryMessageId))?.extra : null)
@@ -4002,7 +3949,7 @@ async function applyRetryResultEffects(args: {
       signal,
     });
 
-    // ── ILLUSTRATOR: generate image from agent prompt ──
+    // ILLUSTRATOR: generate image from agent prompt
     if (
       shouldRetryIllustratorTarget(illustratorRetryTargets, "illustration") &&
       result.success &&
@@ -4199,7 +4146,7 @@ async function applyRetryResultEffects(args: {
             assertRetryActive();
 
             const chatMeta = typeof chat.metadata === "string" ? JSON.parse(chat.metadata) : (chat.metadata ?? {});
-            const setupConfig = parseSettingsRecord(chatMeta.gameSetupConfig);
+            const setupConfig = parseJsonRecord(chatMeta.gameSetupConfig);
             const styleProfileId = resolveCustomAgentStyleProfileId({
               usesChatIllustratorSettings,
               agentSettings: imagePromptAgent?.resolved.settings,
@@ -4526,7 +4473,7 @@ async function applyRetryResultEffects(args: {
             assertRetryActive();
             sendSseEvent(reply, {
               type: "illustration_queued",
-              data: { messageId: retryMessageId },
+              data: { messageId: retryMessageId, reason: illData.reason },
             });
             // Optional picture check, as on a live turn.
             const pictureCheckMode = normalizePictureCheckMode(chatMeta.pictureCheck);
@@ -5143,7 +5090,7 @@ export async function registerRetryAgentsRoute(
        * the state merge, all of which would otherwise have to be duplicated.
        */
       beholderDirective?: string;
-      musicPlayerSource?: "spotify" | "youtube" | "custom";
+      musicPlayerSource?: MusicPlayerSource;
       musicPlayerEnabled?: boolean;
       /** Secret Plot re-run mode: full = refresh arc+turn data, turn_only = preserve arc and refresh only turn guidance. */
       secretPlotRerollMode?: "full" | "turn_only";
@@ -5267,7 +5214,7 @@ export async function registerRetryAgentsRoute(
     const runs = activeAgentRuns.get(chatId) ?? new Set<ActiveAgentRun>();
     runs.add(activeAgentRun);
     activeAgentRuns.set(chatId, runs);
-    const generationId = randomUUID();
+    const generationId = crypto.randomUUID();
     const customLorebookReadBehindRunKeys = new Set<string>();
     let clientDisconnected = false;
     const stopSseKeepalive = startSseKeepalive(reply);
@@ -5371,11 +5318,7 @@ export async function registerRetryAgentsRoute(
       if (!customLorebookBackfill) activeAgentRun.targetPending = false;
 
       const activeMusicPlayerSource =
-        musicPlayerEnabled === false
-          ? null
-          : musicPlayerSource === "youtube" || musicPlayerSource === "custom"
-            ? musicPlayerSource
-            : "spotify";
+        musicPlayerEnabled === false ? null : normalizeMusicPlayerSource(musicPlayerSource);
       const customAgentImportPolicy = await runRetrySetupPhase(abortController.signal, () =>
         getCustomAgentImportPolicy(app.db),
       );
@@ -5819,10 +5762,10 @@ export async function registerRetryAgentsRoute(
         agentContext.characters.forEach((character, index) => {
           const charRow = retryCharRows[index];
           if (!charRow) return;
-          // `parseSettingsRecord` is the file's tolerant record parse: a malformed
+          // `parseJsonRecord` is the tolerant record parse: a malformed
           // card row degrades to "no override" instead of throwing out of
           // override-building, which is a no-op for this feature.
-          const charData = parseSettingsRecord(charRow.data) as Record<string, unknown>;
+          const charData = parseJsonRecord(charRow.data) as Record<string, unknown>;
           const charExtensions =
             charData.extensions && typeof charData.extensions === "object"
               ? (charData.extensions as Record<string, unknown>)
@@ -5865,7 +5808,7 @@ export async function registerRetryAgentsRoute(
           agentContext.memory._userIdentitySource === "character"
         ) {
           const identityRow = await chars.getById(retryIdentityIdForOverride, chatId).catch(() => null);
-          const identityData = identityRow ? (parseSettingsRecord(identityRow.data) as Record<string, unknown>) : {};
+          const identityData = identityRow ? (parseJsonRecord(identityRow.data) as Record<string, unknown>) : {};
           const identityExtensions =
             identityData.extensions && typeof identityData.extensions === "object"
               ? (identityData.extensions as Record<string, unknown>)
