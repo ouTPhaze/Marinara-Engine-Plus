@@ -94,3 +94,18 @@ Replaces Professor Mari's old custom agent (type `custom-guided-rewrite`, a `/re
   reply when a user message was rewritten (none after it → no rerun). `forMessageId` only when it isn't the latest reply.
   Reruns the chat's active agents except pre-generation ones, host/feature agents, text-rewrite agents (Prose Guardian,
   Continuity, Immersive/Advanced HTML, custom `text_rewrite`), Illustrator, and CYOA unless it is the latest reply.
+
+## Story Progress window
+
+The user's "Story Progress Tracker" custom agent (custom_tracker_update; fields Tier, Phase, Phase Description, Next Phase,
+Next Phase Description, Last Beat, Modification Goal, Resistance) gets its own chat control window:
+`client/src/components/chat/StoryProgressWindow.tsx`, mounted in `ChatRoleplaySurface.tsx` beside the Tracker window.
+
+- Bubble in the top-right control row (slot = package toolbars + 3); opens a window, minimizing folds it back. Phones get a sheet.
+- Shows only when the chat has agents on and the agent active. The agent is found by name (case-insensitive) or
+  `plusStoryProgress: true` in its settings, so it survives a rename if that flag is set.
+- Shows Tier, Phase (with a segment bar parsed from "Phase n/m"), descriptions, next phase, last beat, goal, resistance
+  (red dot on the bubble when resistance isn't "none").
+- Edit rewrites those fields in `playerStats.customTrackerFields` (other custom tracker fields are kept);
+  Re-roll runs `retryAgents(chatId, [agentType])`.
+- The agent itself (prompt + structure) is unchanged and still edited in Agents.
