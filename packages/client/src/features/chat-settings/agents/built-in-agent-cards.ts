@@ -39,6 +39,12 @@ export const BUILT_IN_AGENT_CARDS = [
     description: "Turns letters, texts, screens, voices and key moments into rich animated HTML.",
   },
   {
+    // Plus patch
+    id: "guided-rewrite",
+    name: "Guided Rewrite",
+    description: "Rewrite any message from its button bar by telling it what to change; agents rerun after.",
+  },
+  {
     id: "knowledge-retrieval",
     name: "Knowledge Retrieval",
     description: "Finds facts in your lorebooks and files that matter for the current scene.",

@@ -9,6 +9,7 @@ import {
   GitBranch,
   Languages,
   Pencil,
+  PenLine,
   RefreshCw,
   ScrollText,
   Search,
@@ -27,6 +28,7 @@ import { ReactionAddButton } from "./ReactionAddButton";
 import { MessageMarksAction } from "./MessageMarks";
 import { Spinner } from "../ui/Spinner";
 import { MessageActionBar, type MessageActionItem } from "./MessageActionBar";
+import { GuidedRewriteModal } from "./GuidedRewriteModal"; // Plus patch
 
 export interface ConversationMessageActionsProps {
   message: Pick<Message, "id" | "chatId" | "content"> & { extra?: unknown };
@@ -98,6 +100,7 @@ export function ConversationMessageActions({
   speech,
 }: ConversationMessageActionsProps) {
   const { t: localizeUi } = useUiTranslation();
+  const [guidedRewriteOpen, setGuidedRewriteOpen] = useState(false); // Plus patch
   const { t } = useTranslation();
   const barRef = useRef<HTMLDivElement>(null);
   // Keep the bar shown while focus moves from its message into it. WebKit blurs the message first and
@@ -169,6 +172,19 @@ export function ConversationMessageActions({
       ),
     },
   ];
+  // Plus patch: Guided Rewrite
+  if (!thinkingOnly && message.content.trim()) {
+    items.push({
+      id: "guidedRewrite",
+      node: (
+        <MsgAction
+          icon={<PenLine size={MESSAGE_ACTION_ICON_SIZE} />}
+          onClick={() => setGuidedRewriteOpen(true)}
+          title="Guided Rewrite"
+        />
+      ),
+    });
+  }
   if (!thinkingOnly) {
     items.push({ id: "reply", node: <ReplyToMessageButton message={message} name={name} /> });
     items.push({
@@ -305,24 +321,37 @@ export function ConversationMessageActions({
     });
   }
   return (
-    <div
-      ref={barRef}
-      className={cn(
-        "mari-message-actions flex w-full min-w-0 flex-wrap items-center justify-between gap-1 px-1 transition-all md:justify-start md:gap-x-2",
-        visible
-          ? "visible pointer-events-auto opacity-100"
-          : "invisible pointer-events-none opacity-0 max-md:hidden max-md:group-hover:flex max-md:group-focus-within:flex group-hover:visible group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:visible group-focus-within:pointer-events-auto group-focus-within:opacity-100",
-        thinkingOnly && "max-sm:[&>*:not(.mari-message-thinking-action)]:hidden",
+    <>
+      <div
+        ref={barRef}
+        className={cn(
+          "mari-message-actions flex w-full min-w-0 flex-wrap items-center justify-between gap-1 px-1 transition-all md:justify-start md:gap-x-2",
+          visible
+            ? "visible pointer-events-auto opacity-100"
+            : "invisible pointer-events-none opacity-0 max-md:hidden max-md:group-hover:flex max-md:group-focus-within:flex group-hover:visible group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:visible group-focus-within:pointer-events-auto group-focus-within:opacity-100",
+          thinkingOnly && "max-sm:[&>*:not(.mari-message-thinking-action)]:hidden",
+        )}
+        data-component="ConversationMessage.Actions"
+      >
+        <MessageActionBar
+          mode="conversation"
+          items={items}
+          align={isUser ? "right" : "left"}
+          alwaysOnBar={thinkingOnly ? "reasoning" : null}
+          stopPropagation
+        />
+      </div>
+      {guidedRewriteOpen && (
+        <GuidedRewriteModal
+          target={{
+            id: message.id,
+            chatId: message.chatId,
+            role: isUser ? "user" : "assistant",
+            content: message.content,
+          }}
+          onClose={() => setGuidedRewriteOpen(false)}
+        />
       )}
-      data-component="ConversationMessage.Actions"
-    >
-      <MessageActionBar
-        mode="conversation"
-        items={items}
-        align={isUser ? "right" : "left"}
-        alwaysOnBar={thinkingOnly ? "reasoning" : null}
-        stopPropagation
-      />
-    </div>
+    </>
   );
 }

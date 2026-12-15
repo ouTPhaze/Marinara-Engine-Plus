@@ -20,6 +20,7 @@ import {
   UserRound,
   Puzzle,
   Wand2,
+  PenLine,
 } from "lucide-react";
 import { STORYBOARD_AGENT_ID } from "@marinara-engine/shared";
 
@@ -41,6 +42,8 @@ export function renderRoleplayAgentMenuIcon(agentId: string, variant: "card" | "
       return <FileText size={size} className={className} />;
     case "advanced-html":
       return <Wand2 size={size} className={className} />;
+    case "guided-rewrite":
+      return <PenLine size={size} className={className} />;
     case "knowledge-retrieval":
       return <Brain size={size} className={className} />;
     case "knowledge-router":

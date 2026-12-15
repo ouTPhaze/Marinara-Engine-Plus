@@ -11,6 +11,7 @@ import { promptsRoutes } from "./prompts.routes.js";
 import { connectionsRoutes } from "./connections.routes.js";
 import { connectionAccountsRoutes } from "./connection-accounts.routes.js";
 import { agentsRoutes } from "./agents.routes.js";
+import { plusGuidedRewriteRoutes } from "./plus-guided-rewrite.routes.js"; // Plus patch
 import { customToolsRoutes } from "./custom-tools.routes.js";
 import { generateRoutes, type GenerationRunner } from "./generate.routes.js";
 import { utilitySidecarRoutes } from "./utility-sidecar.routes.js";
@@ -125,6 +126,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await app.register(connectionFoldersRoutes, { prefix: "/api/connection-folders" });
   await app.register(libraryFoldersRoutes, { prefix: "/api/library-folders" });
   await app.register(agentsRoutes, { prefix: "/api/agents" });
+  await app.register(plusGuidedRewriteRoutes, { prefix: "/api/plus" }); // Plus patch
   await app.register(utilitySidecarRoutes, { prefix: "/api/utility-sidecar" });
   await app.register(builtinEmbeddingRoutes, { prefix: "/api/builtin-embedding" });
   await app.register(localModelsRoutes, { prefix: "/api/local-models" });

@@ -70,6 +70,7 @@ import {
   Trash2,
   GitBranch,
   Pencil,
+  PenLine,
   Check,
   X,
   Flag,
@@ -186,6 +187,7 @@ import {
   MESSAGE_SELECTION_SURFACE_CLASS,
 } from "./message-selection-styles";
 import { GenerationReplayDetailsModal, hasGenerationReplayDetails } from "./GenerationReplayDetailsModal";
+import { GuidedRewriteModal } from "./GuidedRewriteModal"; // Plus patch
 import { GenerationFallbackMarker } from "./GenerationFallbackMarker";
 import type { ChatImage } from "../../hooks/use-gallery";
 import { ChatImageLightbox } from "./ChatImageLightbox";
@@ -2141,6 +2143,7 @@ export const ChatMessage = memo(function ChatMessage({
   const [editSavePending, setEditSavePending] = useState(false);
   const [showThinking, setShowThinking] = useState(false);
   const [showGenerationReplay, setShowGenerationReplay] = useState(false);
+  const [guidedRewriteOpen, setGuidedRewriteOpen] = useState(false); // Plus patch
   const [showActions, setShowActions] = useState(false);
   const [manuallyExpandedHidden, setManuallyExpandedHidden] = useState(false);
   const [switchingRewriteVersion, setSwitchingRewriteVersion] = useState(false);
@@ -4199,6 +4202,21 @@ export const ChatMessage = memo(function ChatMessage({
         ),
       },
       { id: "regenerate", node: <GuidedRegenerateActionBtn onClick={() => onRegenerate?.(message.id)} /> },
+      // Plus patch
+      ...(!isStreaming && message.content.trim()
+        ? [
+            {
+              id: "guidedRewrite",
+              node: (
+                <ActionBtn
+                  icon={<PenLine size={MESSAGE_ACTION_ICON_SIZE} />}
+                  onClick={() => setGuidedRewriteOpen(true)}
+                  title="Guided Rewrite"
+                />
+              ),
+            },
+          ]
+        : []),
       {
         id: "marks",
         node: <MessageMarksAction message={message} align={messageActionAlign} noteSharing={noteSharing} />,
@@ -4335,6 +4353,14 @@ export const ChatMessage = memo(function ChatMessage({
     return items;
   };
 
+  // Plus patch: Guided Rewrite's prompt box lives on the message, so it survives the More menu closing.
+  const guidedRewriteModal = guidedRewriteOpen ? (
+    <GuidedRewriteModal
+      target={{ id: message.id, chatId: message.chatId, role: message.role, content: message.content }}
+      onClose={() => setGuidedRewriteOpen(false)}
+    />
+  ) : null;
+
   const ttsScriptModal =
     ttsScriptModalMounted && ttsConfig ? (
       <Suspense fallback={null}>
@@ -4432,6 +4458,7 @@ export const ChatMessage = memo(function ChatMessage({
           </div>
         </div>
         {ttsScriptModal}
+        {guidedRewriteModal}
         {imageLightbox && (
           <ChatImageLightbox
             image={imageLightbox.image}
@@ -5016,6 +5043,7 @@ export const ChatMessage = memo(function ChatMessage({
           />
         )}
         {ttsScriptModal}
+        {guidedRewriteModal}
 
         {imageLightbox && (
           <ChatImageLightbox
@@ -5449,6 +5477,7 @@ export const ChatMessage = memo(function ChatMessage({
         />
       )}
       {ttsScriptModal}
+      {guidedRewriteModal}
 
       {imageLightbox && (
         <ChatImageLightbox

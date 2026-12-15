@@ -61,6 +61,7 @@ import { personalServerExtensionRuntime } from "./services/extensions/personal-s
 import { runWithGenerationFallbackNotifier } from "./services/generation/fallback-notification.js";
 import { createReplyFallbackNotifier } from "./routes/generate/fallback-notification.js";
 import { initializeCapabilityAgentRegistry } from "./services/capability-packages/capability-agent-registry.service.js";
+import { removeLegacyGuidedRewrite } from "./services/plus/remove-legacy-guided-rewrite.js"; // Plus patch
 import { capabilityPackageManager } from "./services/capability-packages/package-manager.service.js";
 import { warmOfficialAgentCatalogKnowledge } from "./services/professor-mari/official-agent-knowledge.js";
 import { capabilityModuleRuntime } from "./services/capability-packages/capability-module-runtime.service.js";
@@ -412,6 +413,7 @@ export async function buildApp(https?: { cert: Buffer; key: Buffer }) {
   // as soon as their verified files are installed.
   await startup.phase("capabilities.agents", () => initializeCapabilityAgentRegistry());
   await startup.phase("migrate.agent-prompts", () => migrateLegacyDefaultAgentPrompts(db));
+  await startup.phase("plus.legacy-guided-rewrite", () => removeLegacyGuidedRewrite(db, app.log)); // Plus patch
 
   // ── Server-side autonomous conversation scheduler ──
   startServerAutonomousScheduler(

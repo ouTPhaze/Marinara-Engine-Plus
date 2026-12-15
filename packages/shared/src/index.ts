@@ -184,6 +184,7 @@ export * from "./constants/settings-registry.js";
 export * from "./features/agents/agent-manifest.types.js";
 export * from "./plus/advanced-html.js"; // Plus patch
 export * from "./plus/advanced-cyoa.js"; // Plus patch
+export * from "./plus/guided-rewrite.js"; // Plus patch
 export * from "./features/agents/storyboard-agent-settings.js";
 export * from "./features/agents/tracker-portrait-rewrite-settings.js";
 export * from "./features/agents/tracker-character-fields.js";

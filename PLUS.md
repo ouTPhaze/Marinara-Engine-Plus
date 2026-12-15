@@ -72,3 +72,25 @@ Extends the stock CYOA agent (still type `cyoa`, so every upstream CYOA path kee
 - **Presets**: ui.store `advancedCyoaPresets` (persisted + synced, so they follow you across devices). Loading a preset turns Advanced on.
 - **Prompt**: `shared/src/plus/advanced-cyoa.ts` `buildAdvancedCyoaBlock` → `<advanced_cyoa_rules>`; set as `agentContext.memory._advancedCyoa` in `generate.routes.ts` (CYOA block) and `generate/retry-agents-route.ts` (re-rolls); pushed into the turn in `agent-executor.ts` right before `<cyoa_guidance>`, so a Guided re-roll still stacks on top.
 - After merges: if upstream moves the `_lastCyoaChoices` injection or the `if (choices.length === 0) return null` line, re-apply there.
+
+## Guided Rewrite agent
+
+Replaces Professor Mari's old custom agent (type `custom-guided-rewrite`, a `/rewrite <n>: ...` slash command) and her
+"Rewrite Helper" panel extension (`mari-rewrite-helper`); both are deleted on startup by
+`server/src/services/plus/remove-legacy-guided-rewrite.ts` (startup phase `plus.legacy-guided-rewrite`).
+
+- **Button**: "Guided Rewrite" (pen icon) on every message's action bar, roleplay (`ChatMessage.tsx`) and conversation
+  (`ConversationMessageActions.tsx`). Action id `guidedRewrite`, pinned after Regenerate by default; pins saved before it
+  existed get it added once (`lib/message-action-pins.ts`), and unpinning stores a `!guidedRewrite` marker so it stays in More.
+- **Prompt box**: `components/chat/GuidedRewriteModal.tsx` — instruction, quick-idea chips, Ctrl+Enter.
+- **Agent**: built-in manifest `guided-rewrite` in `shared/src/plus/guided-rewrite.ts`, registered in
+  `capability-agent-registry.service.ts` beside Advanced HTML. `execution: "host"`, so it shows in Agents (model, prompt,
+  `contextSize` 12, `maxTokens` 8192, `temperature` 0.7, `rerunAgents` true) but never runs in the generation pipeline.
+  No model picked → the default agents model.
+- **Route**: `POST /api/plus/guided-rewrite { chatId, messageId, instruction }` (`server/src/routes/plus-guided-rewrite.routes.ts`):
+  sends the agent prompt + the last `contextSize` visible messages + the target + instruction, saves the result with
+  `chats.addSwipe` (new active swipe; the original is one swipe back), and returns which agents to rerun.
+- **Agent rerun**: the client then calls `retryAgents` (same as Rerun trackers) for the target, or for the next assistant
+  reply when a user message was rewritten (none after it → no rerun). `forMessageId` only when it isn't the latest reply.
+  Reruns the chat's active agents except pre-generation ones, host/feature agents, text-rewrite agents (Prose Guardian,
+  Continuity, Immersive/Advanced HTML, custom `text_rewrite`), Illustrator, and CYOA unless it is the latest reply.

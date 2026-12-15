@@ -13,6 +13,7 @@ export const ROLEPLAY_MESSAGE_ACTION_IDS = [
   "copy",
   "edit",
   "regenerate",
+  "guidedRewrite", // Plus patch
   "delete",
   "translate",
   "speak",
@@ -35,6 +36,7 @@ export const CONVERSATION_MESSAGE_ACTION_IDS = [
   "copy",
   "edit",
   "regenerate",
+  "guidedRewrite", // Plus patch
   "translate",
   "speak",
   "voice",
@@ -59,9 +61,22 @@ export const MESSAGE_ACTION_IDS: Record<MessageActionMode, readonly string[]> = 
 };
 
 export const DEFAULT_MESSAGE_ACTION_PINS: MessageActionPins = {
-  roleplay: ["copy", "edit", "regenerate", "peekPrompt", "reasoning", "branch", "delete"],
-  conversation: ["reply", "react", "copy", "edit", "regenerate", "peekPrompt", "reasoning", "branch"],
+  roleplay: ["copy", "edit", "regenerate", "guidedRewrite", "peekPrompt", "reasoning", "branch", "delete"],
+  conversation: ["reply", "react", "copy", "edit", "regenerate", "guidedRewrite", "peekPrompt", "reasoning", "branch"],
 };
+
+// Plus patch: Guided Rewrite starts on the bar even for pins saved before it existed. Unpinning it stores this
+// marker instead, so it stays in More from then on.
+const GUIDED_REWRITE_ACTION_ID = "guidedRewrite";
+const GUIDED_REWRITE_UNPINNED_MARKER = "!guidedRewrite";
+
+function withGuidedRewritePin(pins: string[]): string[] {
+  if (pins.includes(GUIDED_REWRITE_ACTION_ID) || pins.includes(GUIDED_REWRITE_UNPINNED_MARKER)) return pins;
+  const after = pins.indexOf("regenerate");
+  const next = [...pins];
+  next.splice(after < 0 ? next.length : after + 1, 0, GUIDED_REWRITE_ACTION_ID);
+  return next;
+}
 
 function normalizeModePins(mode: MessageActionMode, value: unknown): string[] {
   // A mode never saved keeps the defaults; an empty list is a choice (everything in More) and stays empty.
@@ -69,9 +84,10 @@ function normalizeModePins(mode: MessageActionMode, value: unknown): string[] {
   const known = MESSAGE_ACTION_IDS[mode];
   const pins: string[] = [];
   for (const id of value) {
-    if (typeof id === "string" && known.includes(id) && !pins.includes(id)) pins.push(id);
+    if (typeof id === "string" && (known.includes(id) || id === GUIDED_REWRITE_UNPINNED_MARKER) && !pins.includes(id))
+      pins.push(id);
   }
-  return pins;
+  return withGuidedRewritePin(pins);
 }
 
 /** Reads saved pins: unknown ids and repeats go, a missing mode gets its defaults. */
@@ -105,6 +121,11 @@ export function splitMessageActions<T extends { id: string }>(
 
 /** Pins an action at the end of the bar, or unpins it. */
 export function toggleMessageActionPin(pins: readonly string[], id: string): string[] {
+  if (id === GUIDED_REWRITE_ACTION_ID) {
+    // Plus patch: remember an unpin, or normalizing would put it straight back.
+    const rest = pins.filter((pinned) => pinned !== id && pinned !== GUIDED_REWRITE_UNPINNED_MARKER);
+    return pins.includes(id) ? [...rest, GUIDED_REWRITE_UNPINNED_MARKER] : [...rest, id];
+  }
   return pins.includes(id) ? pins.filter((pinned) => pinned !== id) : [...pins, id];
 }
 
