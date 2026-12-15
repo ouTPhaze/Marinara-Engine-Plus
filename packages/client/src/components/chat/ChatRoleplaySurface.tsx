@@ -72,6 +72,7 @@ import { ChatMessage } from "./ChatMessage";
 import { ChatInput } from "./ChatInput";
 import { CyoaChoices } from "./CyoaChoices";
 import { CHAT_CONTROL_WINDOW_IDS, ChatConnectedChatWindow, ChatControlWindow } from "./ChatControlWindow";
+import { StoryProgressWindow, useStoryProgressAgentType } from "./StoryProgressWindow"; // Plus patch
 import { TrackerPanelBubble } from "./TrackerPanelBubble";
 import { PHONE_BUBBLE_SIZE_PX, WINDOW_BUBBLE_SIZE_PX, WINDOW_MARGIN_PX } from "../../lib/floating-window-layout";
 import { PHONE_LAYOUT_QUERY, useMatchMedia } from "../../hooks/use-match-media";
@@ -1046,6 +1047,8 @@ export function ChatRoleplaySurface({
     trackerPanelOpen &&
     (chatMeta.enableAgents === true || chatMeta.advancedMemory?.enabled === true);
   const phoneSlotOffset = phoneLayout && showTrackerPanelBubble ? 1 : 0;
+  // Plus patch: the Story Progress Tracker agent gets its own control window when it is on in this chat.
+  const storyProgressAgentType = useStoryProgressAgentType(enabledAgentTypes);
   useRenderTimer("rp-surface"); // [#3104 diagnostic]
   const streamedMessageId = useChatStore((s) => s.streamedMessageIds.get(activeChatId) ?? null);
   const hasMobileDraftInput = useChatStore((s) => phoneLayout && s.hasCurrentInput);
@@ -2437,6 +2440,16 @@ export function ChatRoleplaySurface({
         />
       )}
 
+      {/* Plus patch: Story Progress window (bubble after the package toolbars and Beholder). */}
+      {chat && chatMeta.enableAgents && storyProgressAgentType && (
+        <StoryProgressWindow
+          chatId={chat.id}
+          agentType={storyProgressAgentType}
+          slot={conversationToolbarPackages.length + 3}
+          phoneSlot={phoneSlotOffset + conversationToolbarPackages.length + 3}
+          isStreaming={isStreaming}
+        />
+      )}
       {/* Outside the isolated chat area, so it stacks with Chat Settings and the other chat windows. */}
       {chat && chatMeta.enableAgents && (
         <Suspense fallback={null}>
